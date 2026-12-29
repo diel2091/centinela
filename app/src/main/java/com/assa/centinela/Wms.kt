@@ -43,7 +43,7 @@ fun Fuente.refrescar(ordenes: List<Orden>): List<Orden> {
     }
     return ordenes.map {
         Orden(it.numero, it.wmsId, it.cliente, it.carga,
-            if (it.carga != null) cargas[it.carga]?.get(it.numero).orEmpty() else lpns(it.wmsId))
+            if (it.carga != null) cargas[it.carga]?.get(it.numero).orEmpty() else lpns(it.wmsId), it.clienteManual)
     }
 }
 
@@ -133,7 +133,7 @@ class Wms(
         listOf("dest_facility_id", "shipto_facility_id", "dest_company_id").forEach { k ->
             o.optJSONObject(k)?.txt("key")?.let { if (it.isNotEmpty()) return it }
         }
-        return "Cliente sin nombre en WMS"
+        return "" // se le pide al agente
     }
 
     private fun limpiar(filas: List<JSONObject>) = filas
@@ -175,12 +175,12 @@ class Wms(
 /** Datos inventados para practicar sin tocar el WMS. */
 class Practica : Fuente {
     private val datos = mapOf("0005" to Triple("Multibrands", 10, 1), "0006" to Triple("Multibrands", 6, 11),
-        "0007" to Triple("Cliente de práctica", 48, 101))
+        "0007" to Triple("Cliente de práctica", 48, 101), "0008" to Triple("", 5, 201))
 
     override fun orden(numero: String) = datos[numero]?.let { Cabecera(numero, numero, it.first) }
         ?: throw NoExiste("No existe la orden $numero.")
     override fun lpns(id: String) = datos.getValue(id).let { (_, n, ini) ->
         (ini until ini + n).map { "LPN" + it.toString().padStart(6, '0') }.toSet() }
     override fun carga(numero: String) = if (numero == "T100") listOf("0005", "0006").associateWith { lpns(it) }
-        else throw NoExiste("No existe la orden ni el transporte $numero. Para practicar usa 0005, 0006, 0007 o T100.")
+        else throw NoExiste("No existe la orden ni el transporte $numero. Para practicar usa 0005, 0006, 0007, 0008 o T100.")
 }

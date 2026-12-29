@@ -19,7 +19,7 @@ Este repositorio no lleva direcciones, usuarios ni contraseñas. Se escriben en 
 
 1. Escanea el QR con ASW Instalador, o con Chrome y DataWedge. La MC3300 necesita lector 2D; si es láser 1D, escribe el enlace en Chrome.
 2. Acepta la instalación. Android pide permitir *orígenes desconocidos* la primera vez.
-3. Abre Centinela y crea el administrador de esa PDT. Arranca en **modo práctica** con las órdenes 0005, 0006, 0007 y el transporte T100. Los LPN van de `LPN000001` a `LPN000016` (0007: del 101 al 148).
+3. Abre Centinela y crea el administrador de esa PDT. Arranca en **modo práctica** con las órdenes 0005, 0006, 0007, 0008 (sin cliente, para probar cómo se escribe a mano) y el transporte T100. Los LPN van de `LPN000001` a `LPN000016` (0007: del 101 al 148; 0008: del 201 al 205).
 4. *Menú, Ajustes*: escribe los datos del WMS y toca **Guardar y probar con una orden**. Elige la consulta solo si la cantidad y los LPN coinciden con el WMS. Eso activa el modo real.
 5. Configura la carpeta de red. Ahí llega un CSV por cada verificación cerrada; si no hay red, se envía después, al abrir la app.
 6. *Menú, Usuarios*: crea a los agentes.

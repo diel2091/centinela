@@ -63,6 +63,17 @@ class CentinelaTest {
         assertEquals(setOf("L1"), w.refrescar(l)[0].lpns)
     }
 
+    @Test fun clienteAManoYFechas() {
+        val o = Practica().abrir("0008").single()
+        assertEquals("", o.cliente)
+        val r = Practica().refrescar(listOf(o.conCliente("Tienda Colón"))).single()
+        assertEquals("Tienda Colón", r.cliente); assertTrue(r.clienteManual)
+        val w = Wms("https://x/a", "", "", "contenedor") { u -> 200 to if ("order_hdr" in u) """{"results":[{"id":3,"cust_name":null,"dest_facility_id":null}]}""" else """{"results":[{"lpn":"L1"}]}""" }
+        assertEquals("", w.abrir("5").single().cliente)
+        assertEquals("29/12/2026 14:35", fechaVista("2026-12-29 14:35:10")); assertEquals("", fechaVista(""))
+        assertEquals("2026-01-05", buscable("5/1/2026")); assertEquals("MULTIBRANDS", buscable(" multibrands "))
+    }
+
     @Test fun csvYClaves() {
         assertEquals("\uFEFF'=1+1;\"a;b\";\r\n", Csv.texto(listOf(listOf("=1+1", "a;b", null))))
         listOf("corta", "12345678", "aaaaaaaa", "Centinela1", "xluisx99").forEach { assertNotNull(it, Claves.debil(it, "luis")) }

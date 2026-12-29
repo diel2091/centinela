@@ -42,7 +42,7 @@ abstract class Pantalla : Activity() {
     protected lateinit var config: Config
     protected lateinit var raiz: LinearLayout
     private var receptor: BroadcastReceiver? = null
-    protected var alEscanear: ((String) -> Unit)? = null
+    var alEscanear: ((String) -> Unit)? = null
     private var espera: AlertDialog? = null
 
     protected abstract fun armar()

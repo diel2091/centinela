@@ -63,7 +63,7 @@ fun Pantalla.cambiarClave(obligado: Boolean, listo: () -> Unit) {
 }
 
 class InicioActivity : Pantalla() {
-    private val lista = Lista<Verif> { v -> renglon(v.clientes, "Órdenes ${v.ordenes}\n${v.agente}, ${v.creada.substring(11, 16)}", texto("${v.contados}/${v.total}", 20f, negrita = true)) }
+    private val lista = Lista<Verif> { v -> renglon(v.clientes, "Órdenes ${v.ordenes}\n${v.agente}, ${fechaVista(v.creada)}", texto("${v.contados}/${v.total}", 20f, negrita = true)) }
     private lateinit var cod: EditText
     private lateinit var pend: android.widget.TextView
 
@@ -117,7 +117,12 @@ fun Pantalla.abrirOrden(t: String, verif: Long?, fin: () -> Unit, listo: (Long) 
     trabajar("Buscando en el WMS…", { val l = cfg.fuente().abrir(codigoValido(t)); l to l.associateWith { db.previas(it, practica) } }, { fin(); avisar(mensajeDe(it)) }) { (l, prev) ->
         fin()
         val abierta = prev.entries.firstOrNull { e -> e.value.any { it.estado == "abierta" } }
-        fun guardar() = trabajar("Guardando…", { db.agregarOrdenes(verif, l, practica) }, { avisar(mensajeDe(it)) }, listo)
+        fun guardarCon(o: List<Orden>) = trabajar("Guardando…", { db.agregarOrdenes(verif, o, practica) }, { avisar(mensajeDe(it)) }, listo)
+        fun guardar() {
+            val sin = l.filter { it.cliente.isEmpty() }
+            if (sin.isEmpty()) guardarCon(l)
+            else pedirCliente(sin.joinToString { it.numero }, "") { c -> guardarCon(l.map { if (it.cliente.isEmpty()) it.conCliente(c) else it }) }
+        }
         if (abierta != null) {
             val otra = abierta.value.first { it.estado == "abierta" }
             if (otra.id == verif) avisar("La orden ${abierta.key.numero} ya está en esta verificación.")
@@ -126,9 +131,20 @@ fun Pantalla.abrirOrden(t: String, verif: Long?, fin: () -> Unit, listo: (Long) 
         } else {
             val ant = prev.entries.firstOrNull { it.value.isNotEmpty() }
             if (ant == null) guardar()
-            else ant.value.first().let { preguntar("La orden ${ant.key.numero} ya se verificó en esta PDT (${it.estadoTexto.lowercase()}, ${it.cerrada}). ¿Verificar de nuevo?", "Verificar") { guardar() } }
+            else ant.value.first().let { preguntar("La orden ${ant.key.numero} ya se verificó en esta PDT (${it.estadoTexto.lowercase()}, ${fechaVista(it.cerrada)}). ¿Verificar de nuevo?", "Verificar") { guardar() } }
         }
     }
+}
+
+/** El WMS no trae destinatario: lo escribe el agente y queda marcado. */
+fun Pantalla.pedirCliente(ordenes: String, actual: String, listo: (String) -> Unit) {
+    val n = campo("Cliente o destinatario", actual)
+    val antes = alEscanear
+    alEscanear = null // mientras escribe, un escaneo no abre otra orden
+    formulario("¿Para quién es?", "Guardar", listOf(texto("El WMS no dice el cliente de: $ordenes. Escríbelo como sale en el papel.", 14f, SUAVE), n)) {
+        val c = n.text.toString().trim().replace(Regex("\\s+"), " ").take(80)
+        if (c.length < 2) { avisar("Escribe el cliente o destinatario."); false } else { listo(c); true }
+    }.setOnDismissListener { alEscanear = antes }
 }
 
 class ConteoActivity : Pantalla() {
@@ -144,8 +160,8 @@ class ConteoActivity : Pantalla() {
     private val tabs = ArrayList<android.widget.Button>()
     private var vista = 0
     private var dialogo: AlertDialog? = null
-    private class Item(val t: String, val n: String, val quitar: Boolean = false)
-    private val lista = Lista<Item> { i -> renglon(i.t, i.n, if (i.quitar) boton("Quitar") { quitar(i.t) } else null) }
+    private class Item(val t: String, val n: String, val quitar: Boolean = false, val corregir: Orden? = null)
+    private val lista = Lista<Item> { i -> renglon(i.t, i.n, if (i.quitar) boton("Quitar") { quitar(i.t) } else i.corregir?.let { o -> boton("Corregir") { corregir(o) } }) }
 
     override fun armar() {
         id = intent.getLongExtra("id", 0)
@@ -180,9 +196,9 @@ class ConteoActivity : Pantalla() {
         tabs[1].text = "Faltan (${faltan.size})"
         tabs.forEachIndexed { i, b -> b.background = if (i == vista) forma(0xFFE3F0FF.toInt(), AZUL) else forma(Color.WHITE, LINEA) }
         lista.items = when (vista) {
-            0 -> c.lecturas.map { val o = c.ordenesDe(it.lpn); Item(it.lpn, (if (o.isEmpty()) "Ya no está en la orden: bájalo del camión" else "Orden $o") + if (it.manual) ", digitado" else "", true) }
+            0 -> c.lecturas.map { val o = c.ordenesDe(it.lpn); Item(it.lpn, (if (o.isEmpty()) "Ya no está en la orden: bájalo del camión" else "Orden $o") + (if (it.manual) ", digitado" else "") + "\n" + fechaVista(it.fecha), true) }
             1 -> faltan.map { Item(it, "Orden ${c.ordenesDe(it)}") }
-            else -> c.ordenes.map { o -> val n = c.contadosDe(o); Item("${o.numero}   $n/${o.lpns.size}" + if (n == o.lpns.size) "  ✔" else "", o.cliente + (o.carga?.let { ", transporte $it" } ?: "")) }
+            else -> c.ordenes.map { o -> val n = c.contadosDe(o); Item("${o.numero}   $n/${o.lpns.size}" + if (n == o.lpns.size) "  ✔" else "", o.cliente + (if (o.clienteManual) " (escrito a mano)" else "") + (o.carga?.let { ", transporte $it" } ?: ""), corregir = o.takeIf { it.clienteManual }) }
         }
     }
 
@@ -219,6 +235,10 @@ class ConteoActivity : Pantalla() {
 
     private fun quitar(lpn: String) = preguntar("¿Quitar $lpn del conteo?", "Quitar") {
         datos.quitar(id, lpn); c.quitar(lpn); pintar(); estado(null, "Quitado: $lpn")
+    }
+
+    private fun corregir(o: Orden) = pedirCliente(o.numero, o.cliente) { n ->
+        datos.corregirCliente(id, o.numero, n); c = datos.conteo(id); pintar()
     }
 
     private fun agregar() {
@@ -266,12 +286,12 @@ class ConteoActivity : Pantalla() {
 class HistorialActivity : Pantalla() {
     override val nivel = 1
     private lateinit var q: EditText
-    private val lista = Lista<Verif> { v -> renglon("${v.id}. ${v.clientes}", "Órdenes ${v.ordenes}\n${v.agente}, ${v.creada.take(16)}" + if (v.practica) ", práctica" else if (v.estado != "abierta" && !v.enviada) ", sin enviar" else "",
+    private val lista = Lista<Verif> { v -> renglon("${v.id}. ${v.clientes}", "Órdenes ${v.ordenes}\n${v.agente}" + (if (v.estado == "abierta") "\nInició ${fechaVista(v.creada)}" else "\n${if (v.estado == "anulada") "Anulada" else "Salida"} ${fechaVista(v.cerrada)}") + if (v.practica) ", práctica" else if (v.estado != "abierta" && !v.enviada) ", sin enviar" else "",
         columna().apply { mas(texto("${v.contados}/${v.total}", 18f, negrita = true), 0); mas(texto(v.estadoTexto, 13f, when (v.estado) { "completa" -> VERDE; "incompleta" -> ROJO; else -> SUAVE }), 0) }) }
 
     override fun armar() {
         barra("Historial")
-        q = campo("Orden, cliente, transporte o LPN", mayus = true)
+        q = campo("Orden, cliente, LPN o fecha 29/12/2026", mayus = true)
         q.setOnEditorActionListener { _, _, e -> if (e == null || e.action == KeyEvent.ACTION_DOWN) refrescar(); true }
         raiz.mas(LinearLayout(this).apply { setPadding(dp(8), dp(8), dp(8), dp(4)); mas(q, peso = 1f, alto = dp(46)); mas(boton("Buscar", true) { refrescar() }, alto = dp(46)) }, 0)
         raiz.mas(columna(8).apply { mas(boton("Enviar pendientes a la carpeta de red", f = ::enviar), 0) }, 0)
@@ -286,17 +306,17 @@ class HistorialActivity : Pantalla() {
     private fun detalle(v: Verif) = fondo(null, { datos.conteo(v.id) to datos.ajenos(v.id) }) { (c, aj) ->
         val t = buildString {
             appendLine("${v.estadoTexto}: ${v.contados} de ${v.total} bultos")
-            appendLine("Inició: ${v.agente}, ${v.creada}")
-            if (v.cerrada.isNotEmpty()) appendLine("Cerró: ${v.cerro}, ${v.cerrada}")
+            appendLine("Inició: ${fechaVista(v.creada)}, ${v.agente}")
+            if (v.cerrada.isNotEmpty()) appendLine("${if (v.estado == "anulada") "Anulada" else "Salida"}: ${fechaVista(v.cerrada)}, ${v.cerro}")
             if (v.placa.isNotEmpty()) appendLine("Placa: ${v.placa}")
             if (v.conductor.isNotEmpty()) appendLine("Conductor: ${v.conductor}")
             if (v.motivo.isNotEmpty()) appendLine("Motivo: ${v.motivo}")
             if (!v.reconfirmada) appendLine("Se cerró sin reconfirmar con el WMS.")
-            c.ordenes.forEach { appendLine("\nOrden ${it.numero}, ${it.cliente}: ${c.contadosDe(it)}/${it.lpns.size}") }
+            c.ordenes.forEach { appendLine("\nOrden ${it.numero}, ${it.cliente}${if (it.clienteManual) " (escrito a mano)" else ""}: ${c.contadosDe(it)}/${it.lpns.size}") }
             if (c.faltan.isNotEmpty()) appendLine("\nFaltan:\n" + c.faltan.joinToString("\n"))
             if (c.sobrantes.isNotEmpty()) appendLine("\nYa no están en la orden:\n" + c.sobrantes.joinToString("\n"))
             if (aj.isNotEmpty()) appendLine("\nCódigos que no eran de estas órdenes:\n" + aj.joinToString("\n") { it.first })
-            if (c.lecturas.isNotEmpty()) appendLine("\nContados:\n" + c.lecturas.joinToString("\n") { it.lpn + "  " + it.fecha.substring(11) + if (it.manual) " (digitado)" else "" })
+            if (c.lecturas.isNotEmpty()) appendLine("\nContados:\n" + c.lecturas.joinToString("\n") { it.lpn + "\n   " + fechaVista(it.fecha) + ", " + it.usuario + if (it.manual) " (digitado)" else "" })
         }
         AlertDialog.Builder(this).setTitle("Verificación ${v.id}").setMessage(t).setPositiveButton("Listo", null).apply {
             if (v.estado == "abierta") setNegativeButton("Anular") { _, _ -> anular(v) } }.show()
@@ -401,7 +421,7 @@ class AjustesActivity : Pantalla() {
         d.setOnDismissListener { alEscanear = null }
     }
     private fun resultado(h: Cabecera, r: Map<String, Result<Set<String>>>) {
-        val t = "Orden ${h.numero}\nCliente: ${h.cliente}\n\nToca la opción que coincide EXACTO con el WMS. Si ninguna coincide, cancela."
+        val t = "Orden ${h.numero}\nCliente: ${h.cliente.ifEmpty { "el WMS no lo trae; se escribirá a mano" }}\n\nToca la opción que coincide EXACTO con el WMS. Si ninguna coincide, cancela."
         val c = columna(16); c.mas(texto(t), 0)
         val d = AlertDialog.Builder(this).setTitle("Resultado").setView(android.widget.ScrollView(this).apply { addView(c) }).setNegativeButton("Ninguna coincide", null).create()
         r.forEach { (k, v) ->

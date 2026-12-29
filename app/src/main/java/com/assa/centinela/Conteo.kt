@@ -1,7 +1,18 @@
 package com.assa.centinela
 
 /** Reglas del conteo, sin nada de Android para poder probarlas solas. */
-class Orden(val numero: String, val wmsId: String, val cliente: String, val carga: String?, val lpns: Set<String>)
+class Orden(val numero: String, val wmsId: String, val cliente: String, val carga: String?, val lpns: Set<String>,
+            /** true si el WMS no traía cliente y lo escribió el agente. */ val clienteManual: Boolean = false) {
+    fun conCliente(c: String) = Orden(numero, wmsId, c, carga, lpns, true)
+}
+
+/** 2026-12-29 14:35:10 -> 29/12/2026 14:35 */
+fun fechaVista(f: String) = Regex("(\\d{4})-(\\d\\d)-(\\d\\d)( \\d\\d:\\d\\d)?.*").matchEntire(f)?.destructured
+    ?.let { (a, m, d, h) -> "$d/$m/$a$h" } ?: f
+
+/** Permite buscar escribiendo 29/12/2026 o 29-12-2026. */
+fun buscable(t: String) = Regex("(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4})").matchEntire(t.trim())?.destructured
+    ?.let { (d, m, a) -> "$a-${m.padStart(2, '0')}-${d.padStart(2, '0')}" } ?: t.trim().uppercase()
 
 class Lectura(val lpn: String, val usuario: String, val fecha: String, val manual: Boolean)
 

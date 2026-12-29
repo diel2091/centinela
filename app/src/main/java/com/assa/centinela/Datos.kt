@@ -94,19 +94,21 @@ class Verif(val id: Long, val estado: String, val creada: String, val cerrada: S
         "anulada" to "Anulada")[estado].orEmpty()
 }
 
-class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela.db", null, 1) {
+class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela.db", null, 2) {
     companion object {
         @Volatile private var i: Datos? = null
         fun de(ctx: Context) = i ?: synchronized(this) { i ?: Datos(ctx.applicationContext).also { i = it } }
     }
 
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true); db.enableWriteAheadLogging() }
-    override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) {
+        if (a < 2) db.execSQL("ALTER TABLE orden ADD COLUMN cliente_manual INTEGER NOT NULL DEFAULT 0")
+    }
     override fun onCreate(db: SQLiteDatabase) {
         listOf(
             "CREATE TABLE usuario(id INTEGER PRIMARY KEY, usuario TEXT NOT NULL UNIQUE COLLATE NOCASE, nombre TEXT NOT NULL, rol TEXT NOT NULL, clave TEXT NOT NULL, activo INTEGER NOT NULL DEFAULT 1, cambiar INTEGER NOT NULL DEFAULT 1, fallos INTEGER NOT NULL DEFAULT 0, bloqueado INTEGER NOT NULL DEFAULT 0)",
             "CREATE TABLE verif(id INTEGER PRIMARY KEY AUTOINCREMENT, estado TEXT NOT NULL DEFAULT 'abierta', practica INTEGER NOT NULL, agente TEXT NOT NULL, creada TEXT NOT NULL, cerrada TEXT, cerro TEXT, placa TEXT, conductor TEXT, motivo TEXT, reconfirmada INTEGER NOT NULL DEFAULT 1, enviada INTEGER NOT NULL DEFAULT 0)",
-            "CREATE TABLE orden(id INTEGER PRIMARY KEY, verif INTEGER NOT NULL REFERENCES verif(id), numero TEXT NOT NULL, wms TEXT NOT NULL, cliente TEXT NOT NULL, carga TEXT, UNIQUE(verif,numero))",
+            "CREATE TABLE orden(id INTEGER PRIMARY KEY, verif INTEGER NOT NULL REFERENCES verif(id), numero TEXT NOT NULL, wms TEXT NOT NULL, cliente TEXT NOT NULL, carga TEXT, cliente_manual INTEGER NOT NULL DEFAULT 0, UNIQUE(verif,numero))",
             "CREATE TABLE bulto(orden INTEGER NOT NULL REFERENCES orden(id), lpn TEXT NOT NULL, PRIMARY KEY(orden,lpn))",
             "CREATE TABLE lectura(id INTEGER PRIMARY KEY AUTOINCREMENT, verif INTEGER NOT NULL REFERENCES verif(id), lpn TEXT NOT NULL, usuario TEXT NOT NULL, fecha TEXT NOT NULL, manual INTEGER NOT NULL, UNIQUE(verif,lpn))",
             "CREATE TABLE ajeno(id INTEGER PRIMARY KEY, verif INTEGER NOT NULL REFERENCES verif(id), codigo TEXT NOT NULL, usuario TEXT NOT NULL, fecha TEXT NOT NULL)",
@@ -223,11 +225,11 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
     fun porEnviar() = filas(resumen + "v.estado IN('completa','incompleta','anulada') AND v.enviada=0 AND v.practica=0 ORDER BY v.id", f = ::verif)
     fun marcarEnviada(id: Long) = writableDatabase.update("verif", valores("enviada" to 1), "id=?", arrayOf("$id"))
     fun historial(q: String): List<Verif> {
-        val t = q.trim().uppercase()
+        val t = buscable(q)
         return if (t.isEmpty()) filas(resumen + "1=1 ORDER BY v.id DESC LIMIT 200", f = ::verif)
-        else filas(resumen + "EXISTS(SELECT 1 FROM orden o WHERE o.verif=v.id AND (instr(upper(o.numero),?)>0 OR instr(upper(o.cliente),?)>0 " +
-            "OR instr(upper(IFNULL(o.carga,'')),?)>0 OR EXISTS(SELECT 1 FROM bulto b WHERE b.orden=o.id AND b.lpn=?))) ORDER BY v.id DESC LIMIT 200",
-            t, t, t, t, f = ::verif)
+        else filas(resumen + "(instr(v.creada,?)>0 OR instr(IFNULL(v.cerrada,''),?)>0 OR EXISTS(SELECT 1 FROM orden o WHERE o.verif=v.id AND (instr(upper(o.numero),?)>0 OR instr(upper(o.cliente),?)>0 " +
+            "OR instr(upper(IFNULL(o.carga,'')),?)>0 OR EXISTS(SELECT 1 FROM bulto b WHERE b.orden=o.id AND b.lpn=?)))) ORDER BY v.id DESC LIMIT 200",
+            t, t, t, t, t, t, f = ::verif)
     }
 
     /** Otras verificaciones de esta PDT con la misma orden. */
@@ -238,18 +240,23 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
         val lp = filas("SELECT b.orden,b.lpn FROM bulto b JOIN orden o ON o.id=b.orden WHERE o.verif=?", v) { it.getLong(0) to it.getString(1) }
             .groupBy({ it.first }, { it.second })
         return Conteo(filas("SELECT * FROM orden WHERE verif=? ORDER BY id", v) {
-            Orden(it.s("numero"), it.s("wms"), it.s("cliente"), it.s("carga").ifEmpty { null }, lp[it.n("id").toLong()].orEmpty().toSet()) },
+            Orden(it.s("numero"), it.s("wms"), it.s("cliente"), it.s("carga").ifEmpty { null }, lp[it.n("id").toLong()].orEmpty().toSet(), it.n("cliente_manual") == 1) },
             filas("SELECT * FROM lectura WHERE verif=? ORDER BY id", v) { Lectura(it.s("lpn"), it.s("usuario"), it.s("fecha"), it.n("manual") == 1) })
     }
 
     fun agregarOrdenes(verif: Long?, nuevas: List<Orden>, practica: Boolean): Long = tx { db ->
         val v = verif ?: db.insertOrThrow("verif", null, valores("practica" to practica, "agente" to Sesion.u!!.nombre, "creada" to fecha()))
         nuevas.forEach { o ->
-            val id = db.insertOrThrow("orden", null, valores("verif" to v, "numero" to o.numero, "wms" to o.wmsId, "cliente" to o.cliente, "carga" to o.carga))
+            val id = db.insertOrThrow("orden", null, valores("verif" to v, "numero" to o.numero, "wms" to o.wmsId, "cliente" to o.cliente, "carga" to o.carga, "cliente_manual" to o.clienteManual))
             o.lpns.forEach { db.insertOrThrow("bulto", null, valores("orden" to id, "lpn" to it)) }
-            auditar("orden agregada", "Verificación $v, orden ${o.numero}, ${o.lpns.size} bultos")
+            auditar("orden agregada", "Verificación $v, orden ${o.numero}, ${o.lpns.size} bultos" + if (o.clienteManual) ", cliente escrito a mano: ${o.cliente}" else "")
         }
         v
+    }
+
+    fun corregirCliente(v: Long, numero: String, cliente: String) = tx {
+        it.update("orden", valores("cliente" to cliente), "verif=? AND numero=? AND cliente_manual=1", arrayOf("$v", numero))
+        auditar("cliente corregido", "Verificación $v, orden $numero: $cliente")
     }
 
     fun guardarLpns(v: Long, ordenes: List<Orden>) = tx { db ->
@@ -276,13 +283,13 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
         val c = conteo(v.id)
         val leidas = c.lecturas.associateBy { it.lpn }
         val filas = ArrayList<List<Any?>>()
-        filas += listOf("PDT", "Verificacion", "Estado", "Cliente", "Orden", "Transporte", "LPN", "Resultado", "Hora", "Agente", "Digitado", "Placa", "Conductor", "Motivo", "Cierre", "Cerro", "Reconfirmada WMS")
-        fun fila(cl: String, o: String, t: String?, lpn: String, r: String, h: String?, a: String?, d: String) {
-            filas += listOf(pdt, v.id, v.estadoTexto, cl, o, t, lpn, r, h, a, d, v.placa, v.conductor, v.motivo, v.cerrada, v.cerro, if (v.reconfirmada) "Si" else "No")
+        filas += listOf("PDT", "Verificacion", "Estado", "Cliente", "Orden", "Transporte", "LPN", "Resultado", "Fecha y hora de escaneo", "Agente", "LPN digitado", "Placa", "Conductor", "Motivo", "Fecha y hora de salida", "Cerro", "Reconfirmada WMS", "Cliente escrito a mano")
+        fun fila(cl: String, o: String, t: String?, lpn: String, r: String, h: String?, a: String?, d: String, cm: Boolean = false) {
+            filas += listOf(pdt, v.id, v.estadoTexto, cl, o, t, lpn, r, h, a, d, v.placa, v.conductor, v.motivo, v.cerrada, v.cerro, if (v.reconfirmada) "Si" else "No", if (cm) "Si" else "")
         }
         c.ordenes.forEach { o -> o.lpns.sorted().forEach { l ->
             val x = leidas[l]
-            fila(o.cliente, o.numero, o.carga, l, if (x != null) "Contado" else "Falta", x?.fecha, x?.usuario, if (x?.manual == true) "Si" else "")
+            fila(o.cliente, o.numero, o.carga, l, if (x != null) "Contado" else "Falta", x?.fecha, x?.usuario, if (x?.manual == true) "Si" else "", o.clienteManual)
         } }
         c.sobrantes.forEach { l -> fila("", "", "", l, "Contado, ya no esta en la orden", leidas[l]?.fecha, leidas[l]?.usuario, "") }
         ajenos(v.id).forEach { (cod, f, u) -> fila("", "", "", cod, "No pertenece", f, u, "") }
