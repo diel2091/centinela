@@ -1,0 +1,71 @@
+package com.assa.centinela
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.net.URLDecoder
+
+class CentinelaTest {
+    private fun lec(l: String) = Lectura(l, "Ana", "2026-12-29 10:00:00", false)
+    private fun falla(f: () -> Unit): Exception { try { f() } catch (e: Exception) { return e }; throw AssertionError("Debió fallar") }
+
+    @Test fun conteoCompleto() {
+        val c = Conteo(Practica().abrir("T100"), emptyList())
+        assertEquals(16, c.total); assertEquals(2, c.ordenes.size)
+        assertEquals(Tipo.AJENO, c.clasificar("XYZ").first)
+        c.faltan.forEach { assertEquals(Tipo.OK to it, c.clasificar(" ${it.lowercase()}\n")); c.agregar(lec(it)) }
+        assertTrue(c.completo); assertEquals(Tipo.REPETIDO, c.clasificar("LPN000001").first)
+        c.quitar("LPN000001"); assertFalse(c.completo); assertEquals(listOf("LPN000001"), c.faltan)
+    }
+
+    @Test fun prefijosDeCodigo() {
+        val c = Conteo(listOf(Orden("1", "1", "X", null, setOf("123456789012345678", "00A"))), emptyList())
+        listOf("123456789012345678", "00123456789012345678", "(00)123456789012345678", "]C100123456789012345678").forEach { assertEquals(it, Tipo.OK, c.clasificar(it).first) }
+        assertEquals("00A", c.clasificar("00a").second)
+    }
+
+    @Test fun cambioEnWms() {
+        val c = Conteo(listOf(Orden("1", "1", "X", null, setOf("A", "B"))), listOf(lec("A"), lec("B")))
+        assertTrue(c.completo)
+        assertFalse(c.reemplazar(listOf(Orden("1", "1", "X", null, setOf("B", "A")))))
+        assertTrue(c.reemplazar(listOf(Orden("1", "1", "X", null, setOf("A")))))
+        assertFalse(c.completo); assertEquals(listOf("B"), c.sobrantes); assertEquals(1, c.contados)
+    }
+
+    @Test fun wmsPaginasCanceladosYErrores() {
+        val urls = ArrayList<String>()
+        val w = Wms("https://x.example/amb/", "ALM", "", "contenedor") { u ->
+            urls += URLDecoder.decode(u, "UTF-8")
+            val p = if ("page=2" in u) 2 else 1
+            when { "order_hdr" in u -> 200 to """{"results":[{"id":7,"cust_name":null,"dest_facility_id":{"id":1,"key":"Multibrands"}}]}"""
+                else -> 200 to """{"page_count":2,"results":[{"lpn":"a$p","estado":"Packed"},{"lpn":"c$p","estado":"Cancelled"}]}""" }
+        }
+        val o = w.abrir("0005").single()
+        assertEquals("Multibrands", o.cliente); assertEquals(setOf("A1", "A2"), o.lpns)
+        assertEquals("https://x.example/amb/wms/lgfapi/v10/entity/order_hdr?order_nbr=0005&facility_id__code=ALM", urls[0])
+        assertTrue("cntr_inv__to_from_inv__order_dtl_id__order_id=7" in urls[1])
+        fun con(s: Int, b: String = "") = Wms("https://x/a", "", "", "contenedor") { s to b }
+        assertTrue(falla { con(404).abrir("1") } is NoExiste)
+        assertTrue("permiso" in falla { con(401).abrir("1") }.message!!)
+        assertTrue(falla { con(200, "<html>").abrir("1") } is ErrorWms)
+        assertTrue("2 órdenes" in falla { con(200, """{"results":[{"id":1},{"id":2}]}""").abrir("1") }.message!!)
+        listOf("http://x/a", "https://u:p@x/a", "", "x").forEach { falla { Wms.direccion(it) } }
+        assertEquals("https://x/a", Wms.direccion("https://x/a/wms/"))
+        falla { codigoValido("1&b=2") }
+    }
+
+    @Test fun transportePorWms() {
+        val w = Wms("https://x/a", "", "", "contenedor") { u ->
+            if ("order_hdr" in u) { if ("T9" in u) 404 to "" else 200 to """{"results":[{"id":3,"cust_name":"Multi"}]}""" }
+            else 200 to """{"results":[{"lpn":"L1","estado":"Loaded","orden":"5"},{"lpn":"L2","estado":"Loaded","orden":"6"}]}"""
+        }
+        val l = w.abrir("T9")
+        assertEquals(listOf("5", "6"), l.map { it.numero }); assertEquals(setOf("L2"), l[1].lpns); assertEquals("T9", l[0].carga)
+        assertEquals(setOf("L1"), w.refrescar(l)[0].lpns)
+    }
+
+    @Test fun csvYClaves() {
+        assertEquals("\uFEFF'=1+1;\"a;b\";\r\n", Csv.texto(listOf(listOf("=1+1", "a;b", null))))
+        listOf("corta", "12345678", "aaaaaaaa", "Centinela1", "xluisx99").forEach { assertNotNull(it, Claves.debil(it, "luis")) }
+        assertNull(Claves.debil("Rampa-7391", "luis"))
+    }
+}
