@@ -41,6 +41,21 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk Centinela.apk
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs Centinela.apk
 
+      - name: Cuidar los datos de las PDT
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Con otra firma Android obliga a desinstalar, y eso borra los datos. Mejor no publicar.
+          mkdir -p previa
+          if gh release download --pattern Centinela.apk --dir previa 2>/dev/null; then
+            S="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+            huella() { "$S" verify --print-certs "$1" | grep -m1 'certificate SHA-256 digest'; }
+            if [ "$(huella previa/Centinela.apk)" != "$(huella Centinela.apk)" ]; then
+              echo "::error::La firma no es la misma de la versión publicada. Vuelve a poner los secretos originales; no se publicó nada."
+              exit 1
+            fi
+          fi
+
       - name: Generar el QR
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq qrencode

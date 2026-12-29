@@ -6,6 +6,9 @@ class Orden(val numero: String, val wmsId: String, val cliente: String, val carg
     fun conCliente(c: String) = Orden(numero, wmsId, c, carga, lpns, true)
 }
 
+/** Los ceros a la izquierda no son significativos. Un código de puros ceros se deja igual. */
+fun sinCeros(c: String) = c.trimStart('0').ifEmpty { c }
+
 /** 2026-12-29 14:35:10 -> 29/12/2026 14:35 */
 fun fechaVista(f: String) = Regex("(\\d{4})-(\\d\\d)-(\\d\\d)( \\d\\d:\\d\\d)?.*").matchEntire(f)?.destructured
     ?.let { (a, m, d, h) -> "$d/$m/$a$h" } ?: f
@@ -22,6 +25,7 @@ class Conteo(ordenes: List<Orden>, lecturas: List<Lectura>) {
     var ordenes: List<Orden> = ordenes
         private set
     private var esperados: Set<String> = unir(ordenes)
+    private var cortos = esperados.groupBy(::sinCeros)
     private val leidos = LinkedHashMap<String, Lectura>().apply { lecturas.forEach { put(it.lpn, it) } }
 
     private fun unir(l: List<Orden>) = l.flatMapTo(HashSet()) { it.lpns }
@@ -42,7 +46,10 @@ class Conteo(ordenes: List<Orden>, lecturas: List<Lectura>) {
         val c = codigo.filter { it >= ' ' }.trim().uppercase().take(60)
         val sinAim = c.replace(Regex("^][A-Z]\\d"), "")
         val sscc = sinAim.replace(Regex("^\\(?00\\)?(?=\\d{18}$)"), "")
-        val lpn = listOf(c, sinAim, sscc).firstOrNull { it in esperados } ?: return Tipo.AJENO to c
+        val lpn = listOf(c, sinAim, sscc).firstOrNull { it in esperados }
+            // Sin contar los ceros; si dos LPN solo se distinguen por ceros, no se adivina.
+            ?: listOf(c, sinAim, sscc).firstNotNullOfOrNull { cortos[sinCeros(it)]?.singleOrNull() }
+            ?: return Tipo.AJENO to c
         return (if (lpn in leidos) Tipo.REPETIDO else Tipo.OK) to lpn
     }
 
@@ -55,6 +62,7 @@ class Conteo(ordenes: List<Orden>, lecturas: List<Lectura>) {
         val cambio = antes != nuevas.associate { it.numero to it.lpns }
         ordenes = nuevas
         esperados = unir(nuevas)
+        cortos = esperados.groupBy(::sinCeros)
         return cambio
     }
 }

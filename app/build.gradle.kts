@@ -13,7 +13,8 @@ android {
         applicationId = "com.assa.centinela"
         minSdk = 26
         targetSdk = 34
-        versionCode = numero
+        // Siempre sube, aunque se vuelva a crear el repositorio: así Android acepta actualizar encima.
+        versionCode = (System.currentTimeMillis() / 60_000 - 29_453_760).toInt()
         versionName = "1.0.$numero"
     }
     signingConfigs {

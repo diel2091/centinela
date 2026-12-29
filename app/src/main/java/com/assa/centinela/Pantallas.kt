@@ -79,7 +79,7 @@ class InicioActivity : Pantalla() {
         val vacio = texto("No hay verificaciones abiertas.", 15f, SUAVE).apply { setPadding(dp(12), 0, dp(12), 0) }
         raiz.mas(vacio, 0)
         raiz.mas(ListView(this).apply { adapter = lista; emptyView = vacio; setOnItemClickListener { _, _, p, _ -> ir(lista.items[p].id) } }, 0, 1f)
-        alEscanear = { cod.setText(it.trim()); abrir(it) }
+        alEscanear = { cod.setText(sinCeros(it)); abrir(it) }
     }
 
     override fun refrescar() {
@@ -150,7 +150,8 @@ fun Pantalla.pedirCliente(ordenes: String, actual: String, listo: (String) -> Un
 class ConteoActivity : Pantalla() {
     private var id = 0L
     private lateinit var c: Conteo
-    private var son: Sonidos? = null
+    private val son by lazy { Sonidos.de(this) }
+    override fun sonarLectura() = Unit
     private lateinit var panel: LinearLayout
     private lateinit var cliente: android.widget.TextView
     private lateinit var numero: android.widget.TextView
@@ -167,8 +168,6 @@ class ConteoActivity : Pantalla() {
         id = intent.getLongExtra("id", 0)
         c = datos.conteo(id)
         if (datos.verif(id).estado != "abierta") { finish(); return }
-        son = Sonidos(this)
-        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         if (!config.real) raiz.mas(texto("Modo práctica", 12f, AMBAR).apply { gravity = Gravity.CENTER; setBackgroundColor(AMBAR2) }, 0)
         panel = columna(12)
         cliente = texto("", 18f, negrita = true).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
@@ -186,7 +185,6 @@ class ConteoActivity : Pantalla() {
         pintar(); estado(null)
     }
 
-    override fun onDestroy() { son?.soltar(); super.onDestroy() }
     private fun abierto() = dialogo?.isShowing == true
 
     private fun pintar() {
@@ -215,7 +213,7 @@ class ConteoActivity : Pantalla() {
     }
 
     private fun escaneado(t: String) {
-        if (abierto()) { son?.error(); return } // un diálogo abierto no cuenta bultos sin que el agente lo vea
+        if (abierto()) { son.error(); return } // un diálogo abierto no cuenta bultos sin que el agente lo vea
         leer(t, false)
     }
 
@@ -226,10 +224,10 @@ class ConteoActivity : Pantalla() {
             Tipo.OK -> {
                 val l = Lectura(lpn, Sesion.u!!.nombre, fecha(), manual)
                 datos.leer(id, l); c.agregar(l); pintar(); estado(Tipo.OK, lpn)
-                if (c.completo) son?.lista() else son?.ok()
+                if (c.completo) son.lista() else son.ok()
             }
-            Tipo.REPETIDO -> { son?.repetido(); estado(Tipo.REPETIDO, "Repetido: $lpn") }
-            Tipo.AJENO -> { datos.ajeno(id, lpn); son?.error(); estado(Tipo.AJENO, "NO ES DE ESTAS ÓRDENES: $lpn") }
+            Tipo.REPETIDO -> { son.repetido(); estado(Tipo.REPETIDO, "Repetido: $lpn") }
+            Tipo.AJENO -> { datos.ajeno(id, lpn); son.error(); estado(Tipo.AJENO, "NO ES DE ESTAS ÓRDENES: ${sinCeros(lpn)}") }
         }
     }
 
@@ -243,12 +241,15 @@ class ConteoActivity : Pantalla() {
 
     private fun agregar() {
         val o = campo("Escanea o escribe la orden", mayus = true)
-        val d = formulario("Agregar orden o transporte", "Agregar", listOf(o)) { d ->
-            abrirOrden(o.text.toString(), id, {}) { d.dismiss(); c = datos.conteo(id); pintar(); estado(null, "Orden agregada") }
-            false
+        var ocupado = false
+        fun buscar(t: String, d: AlertDialog) {
+            if (ocupado || t.isBlank()) return
+            ocupado = true
+            abrirOrden(t, id, { ocupado = false }) { d.dismiss(); c = datos.conteo(id); pintar(); estado(null, "Orden agregada") }
         }
+        val d = formulario("Agregar orden o transporte", "Agregar", listOf(o)) { d -> buscar(o.text.toString(), d); false }
         dialogo = d
-        alEscanear = { o.setText(it.trim()) }
+        alEscanear = { son.ok(); o.setText(sinCeros(it)); buscar(it, d) }
         d.setOnDismissListener { alEscanear = ::escaneado }
     }
 
@@ -296,7 +297,7 @@ class HistorialActivity : Pantalla() {
         raiz.mas(LinearLayout(this).apply { setPadding(dp(8), dp(8), dp(8), dp(4)); mas(q, peso = 1f, alto = dp(46)); mas(boton("Buscar", true) { refrescar() }, alto = dp(46)) }, 0)
         raiz.mas(columna(8).apply { mas(boton("Enviar pendientes a la carpeta de red", f = ::enviar), 0) }, 0)
         raiz.mas(ListView(this).apply { adapter = lista; setOnItemClickListener { _, _, p, _ -> detalle(lista.items[p]) } }, 0, 1f)
-        alEscanear = { q.setText(it.trim()); refrescar() }
+        alEscanear = { q.setText(sinCeros(it)); refrescar() }
     }
     override fun refrescar() { val t = q.text.toString(); fondo(null, { datos.historial(t) }) { lista.items = it } }
     private fun enviar() {
@@ -412,7 +413,7 @@ class AjustesActivity : Pantalla() {
     private fun dialogoPrueba(o: EditText) {
         val d = formulario("Probar con una orden real", "Consultar", listOf(texto("Usa una orden ya empacada y ten a la vista sus LPN en el WMS.", 14f, SUAVE), o)) { d ->
             fondo("Consultando el WMS…", {
-                val w = config.wms(); val h = w.orden(codigoValido(o.text.toString()))
+                val w = config.wms(); val h = codigoValido(o.text.toString()).let { w.ordenFlexible(it) ?: throw NoExiste("El WMS no tiene la orden $it.") }
                 h to Wms.CONSULTAS.keys.associateWith { k -> try { Result.success(w.lpns(h.id, k)) } catch (e: ErrorWms) { Result.failure(e) } }
             }) { (h, r) -> d.dismiss(); resultado(h, r) }
             false

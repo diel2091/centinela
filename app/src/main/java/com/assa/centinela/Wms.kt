@@ -23,13 +23,17 @@ interface Fuente {
     fun carga(numero: String): Map<String, Set<String>>
 }
 
+/** Tal como se leyó y, si no aparece, sin los ceros a la izquierda. */
+private fun formas(c: String) = listOf(c, sinCeros(c)).distinct()
+fun Fuente.ordenFlexible(codigo: String) = formas(codigo).firstNotNullOfOrNull { try { orden(it) } catch (e: NoExiste) { null } }
+
 /** Busca primero como orden y, si no existe, como transporte. */
 fun Fuente.abrir(codigo: String): List<Orden> {
-    val l = try {
-        val o = orden(codigo)
-        listOf(Orden(o.numero, o.id, o.cliente, null, lpns(o.id)))
-    } catch (e: NoExiste) {
-        carga(codigo).toSortedMap().map { (n, lp) -> orden(n).let { Orden(n, it.id, it.cliente, codigo, lp) } }
+    val o = ordenFlexible(codigo)
+    val l = if (o != null) listOf(Orden(o.numero, o.id, o.cliente, null, lpns(o.id))) else {
+        val (num, m) = formas(codigo).firstNotNullOfOrNull { c -> try { c to carga(c) } catch (e: NoExiste) { null } }
+            ?: throw NoExiste("No existe la orden ni el transporte $codigo.")
+        m.toSortedMap().map { (n, lp) -> orden(n).let { Orden(n, it.id, it.cliente, num, lp) } }
     }
     if (l.any { it.lpns.isEmpty() })
         throw ErrorWms("La orden $codigo existe, pero el WMS todavía no le tiene LPN. Confirma que ya esté empacada.")
@@ -177,7 +181,7 @@ class Practica : Fuente {
     private val datos = mapOf("0005" to Triple("Multibrands", 10, 1), "0006" to Triple("Multibrands", 6, 11),
         "0007" to Triple("Cliente de práctica", 48, 101), "0008" to Triple("", 5, 201))
 
-    override fun orden(numero: String) = datos[numero]?.let { Cabecera(numero, numero, it.first) }
+    override fun orden(numero: String) = datos.entries.firstOrNull { sinCeros(it.key) == sinCeros(numero) }?.let { Cabecera(it.key, it.key, it.value.first) }
         ?: throw NoExiste("No existe la orden $numero.")
     override fun lpns(id: String) = datos.getValue(id).let { (_, n, ini) ->
         (ini until ini + n).map { "LPN" + it.toString().padStart(6, '0') }.toSet() }

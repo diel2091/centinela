@@ -69,11 +69,15 @@ abstract class Pantalla : Activity() {
         if (isFinishing || !permitido()) return
         config = Config(this)
         receptor = Escaner.escuchar(this) { t ->
-            if (permitido()) { Sesion.tocar(); alEscanear?.invoke(t) }
+            if (permitido()) { Sesion.tocar(); sonarLectura(); alEscanear?.invoke(t) }
         }
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
+        Sonidos.de(this).asegurarVolumen()
         refrescar()
     }
 
+    /** Pitido de cada lectura. El conteo usa los suyos: correcto, repetido, error y completo. */
+    protected open fun sonarLectura() = Sonidos.de(this).ok()
     protected open fun refrescar() = Unit
     override fun onPause() { receptor?.let(::unregisterReceiver); receptor = null; super.onPause() }
     override fun onDestroy() { espera?.dismiss(); super.onDestroy() }

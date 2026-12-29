@@ -74,6 +74,24 @@ class CentinelaTest {
         assertEquals("2026-01-05", buscable("5/1/2026")); assertEquals("MULTIBRANDS", buscable(" multibrands "))
     }
 
+    @Test fun cerosALaIzquierda() {
+        fun c(vararg l: String) = Conteo(listOf(Orden("1", "1", "X", null, l.toSet())), emptyList())
+        assertEquals(Tipo.OK to "000123", c("000123").clasificar("123"))
+        assertEquals(Tipo.OK to "123", c("123").clasificar("000123"))
+        assertEquals(Tipo.OK to "0123", c("0123", "123").clasificar("0123"))
+        assertEquals(Tipo.AJENO, c("0123", "00123").clasificar("123").first)
+        assertEquals(Tipo.AJENO, c("1230").clasificar("123").first)
+        assertEquals("000", sinCeros("000")); assertEquals("A01", sinCeros("00A01"))
+        fun w(existe: String) = Wms("https://x/a", "", "", "contenedor") { u -> when {
+            "order_nbr=$existe" in u.split("&")[0].substringAfter("?") && u.substringAfter("order_nbr=").substringBefore("&") == existe -> 200 to """{"results":[{"id":9,"cust_name":"M"}]}"""
+            "container?" in u -> 200 to """{"results":[{"lpn":"L1"}]}"""
+            else -> 404 to "" } }
+        assertEquals("5", w("5").abrir("0005").single().numero)
+        assertEquals("0005", w("0005").abrir("0005").single().numero)
+        assertEquals("0005", Practica().abrir("5").single().numero)
+        falla { w("7").abrir("0005") }
+    }
+
     @Test fun csvYClaves() {
         assertEquals("\uFEFF'=1+1;\"a;b\";\r\n", Csv.texto(listOf(listOf("=1+1", "a;b", null))))
         listOf("corta", "12345678", "aaaaaaaa", "Centinela1", "xluisx99").forEach { assertNotNull(it, Claves.debil(it, "luis")) }

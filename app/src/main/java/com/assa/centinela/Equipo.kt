@@ -43,12 +43,32 @@ object Escaner {
                 putString("PACKAGE_NAME", ctx.packageName); putStringArray("ACTIVITY_LIST", arrayOf("*")) }))
         }
         enviar("UPDATE") { putBundle("PLUGIN_CONFIG", plugin("INTENT", "intent_output_enabled" to "true", "intent_action" to SCAN, "intent_delivery" to "2")) }
+        // Regla: quitar los ceros a la izquierda. El código original también llega a la app (decode_data).
+        enviar("UPDATE") {
+            fun accion(t: String) = Bundle().apply { putString("type", t) }
+            val regla = Bundle().apply {
+                putString("name", "SinCerosIzquierda"); putString("enabled", "true"); putString("alldevices", "true")
+                putString("string", ""); putString("string_pos", "0"); putString("string_len", "0")
+                putParcelableArrayList("ACTIONS", arrayListOf(accion("TRIM_LEFT_ZEROS"), accion("SEND_REMAINING")))
+            }
+            putBundle("PLUGIN_CONFIG", Bundle().apply {
+                putString("PLUGIN_NAME", "ADF"); putString("RESET_CONFIG", "true"); putString("OUTPUT_PLUGIN_NAME", "INTENT")
+                putString("adf_enabled", "true"); putParcelableArrayList("PARAM_LIST", arrayListOf(regla))
+            })
+        }
         enviar("UPDATE") { putBundle("PLUGIN_CONFIG", plugin("KEYSTROKE", "keystroke_output_enabled" to "false")) }
     }
 
     fun escuchar(ctx: Context, f: (String) -> Unit): BroadcastReceiver {
         val r = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) { i.getStringExtra("com.symbol.datawedge.data_string")?.let(f) }
+            override fun onReceive(c: Context, i: Intent) {
+                val dato = i.getStringExtra("com.symbol.datawedge.data_string")?.trim() ?: return
+                // Si el WMS guarda la orden o el LPN CON ceros, se necesita el código completo para encontrarlo.
+                @Suppress("DEPRECATION")
+                val crudo = ((i.getSerializableExtra("com.symbol.datawedge.decode_data") as? List<*>)?.firstOrNull() as? ByteArray)
+                    ?.toString(Charsets.ISO_8859_1)?.trim()
+                f(if (crudo != null && sinCeros(crudo) == sinCeros(dato)) crudo else dato)
+            }
         }
         if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(r, IntentFilter(SCAN), Context.RECEIVER_EXPORTED)
         else ctx.registerReceiver(r, IntentFilter(SCAN))
@@ -57,7 +77,20 @@ object Escaner {
 }
 
 /** Tonos propios: no dependen del pitido de DataWedge ni de archivos. */
-class Sonidos(ctx: Context) {
+class Sonidos private constructor(ctx: Context) {
+    companion object {
+        private var i: Sonidos? = null
+        fun de(ctx: Context) = i ?: Sonidos(ctx.applicationContext).also { i = it }
+    }
+    private val audio = ctx.getSystemService(android.media.AudioManager::class.java)
+
+    /** Que nadie trabaje en silencio sin darse cuenta: sube el volumen si está por debajo del 70 %. */
+    fun asegurarVolumen() {
+        val m = android.media.AudioManager.STREAM_MUSIC
+        val min = audio.getStreamMaxVolume(m) * 7 / 10
+        try { if (audio.getStreamVolume(m) < min) audio.setStreamVolume(m, min, 0) } catch (e: SecurityException) { }
+    }
+
     private val vib = ctx.getSystemService(Vibrator::class.java)
     private val ok = pista(2100.0 to 90)
     private val repetido = pista(900.0 to 110, 0.0 to 60, 900.0 to 110)
@@ -88,7 +121,6 @@ class Sonidos(ctx: Context) {
     fun repetido() = tocar(repetido, 150)
     fun error() = tocar(error, 600)
     fun lista() = tocar(lista, 300)
-    fun soltar() = listOf(ok, repetido, error, lista).forEach { it.release() }
 }
 
 /** Copia cada verificación cerrada como CSV a la carpeta de red. Lo que no salga queda pendiente. */

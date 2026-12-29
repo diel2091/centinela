@@ -24,7 +24,11 @@ Este repositorio no lleva direcciones, usuarios ni contraseñas. Se escriben en 
 5. Configura la carpeta de red. Ahí llega un CSV por cada verificación cerrada; si no hay red, se envía después, al abrir la app.
 6. *Menú, Usuarios*: crea a los agentes.
 
-DataWedge se configura solo.
+DataWedge se configura solo: la app crea el perfil **Centinela** con la regla `SinCerosIzquierda` (quita los ceros a la izquierda). Cada lectura pita, y la app sube el volumen si está por debajo del 70 %.
+
+## Actualizar sin perder datos
+
+Instala la versión nueva **encima**, con el mismo QR. Se conservan usuarios, ajustes, claves e historial. Se pierden solo si desinstalas la app o borras sus datos. Si la firma cambiara, GitHub no publica la versión.
 
 ## Roles
 

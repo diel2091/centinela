@@ -228,7 +228,7 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
         val t = buscable(q)
         return if (t.isEmpty()) filas(resumen + "1=1 ORDER BY v.id DESC LIMIT 200", f = ::verif)
         else filas(resumen + "(instr(v.creada,?)>0 OR instr(IFNULL(v.cerrada,''),?)>0 OR EXISTS(SELECT 1 FROM orden o WHERE o.verif=v.id AND (instr(upper(o.numero),?)>0 OR instr(upper(o.cliente),?)>0 " +
-            "OR instr(upper(IFNULL(o.carga,'')),?)>0 OR EXISTS(SELECT 1 FROM bulto b WHERE b.orden=o.id AND b.lpn=?)))) ORDER BY v.id DESC LIMIT 200",
+            "OR instr(upper(IFNULL(o.carga,'')),?)>0 OR EXISTS(SELECT 1 FROM bulto b WHERE b.orden=o.id AND ltrim(b.lpn,'0')=ltrim(?,'0'))))) ORDER BY v.id DESC LIMIT 200",
             t, t, t, t, t, t, f = ::verif)
     }
 
