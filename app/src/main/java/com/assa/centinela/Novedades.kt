@@ -3,6 +3,7 @@ package com.assa.centinela
 /** Cambios de cada versión, la más nueva primero. La primera debe ser igual a version.txt (lo revisa una prueba). */
 object Novedades {
     val LISTA = listOf(
+        "1.11.0" to listOf("Al escanear una orden salen las demás con el mismo nombre de cliente, de cualquier país y bodega", "Lista nueva con tarjetas grandes: se marca tocando, escaneando o con el teclado", "Agregar otra orden desde la misma lista", "Si la orden no está en el WMS lo avisa y deja seguir en modo manual", "El país sale en la lista y en el informe", "Días de búsqueda configurables en Ajustes"),
         "1.10.0" to listOf("Al abrir una entrega sugiere las que el WMS puso en la misma carga (camión), ya marcadas", "Del mismo cliente solo muestra las recientes: ya no salen las de años atrás", "Avisa si no se pudo buscar otras entregas"),
         "1.9.0" to listOf("La versión se ve en la entrada y en la pantalla principal", "Menú, Versión y novedades: lista de cambios"),
         "1.8.0" to listOf("Contar sin WMS cuando está caído, y comparar solo cuando vuelve", "Muestra las demás entregas del mismo cliente para marcarlas", "Número de visor y número de transporte al cerrar", "Carpeta de informes puesta por defecto"),

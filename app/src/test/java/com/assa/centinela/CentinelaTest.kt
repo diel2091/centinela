@@ -209,24 +209,34 @@ class CentinelaTest {
         val q = Papel(); Informe(d(2, "Coincide con el WMS: 2 bultos."), q, 1).dibujar(); assertTrue("COMPLETA" in q.textos)
     }
 
-    @Test fun otrasEntregasDelCamion() {
+    /** Forma real de order_hdr en el WMS (30/12/2026), con nombres inventados: tres órdenes, dos países y dos bodegas. */
+    @Test fun ordenesDelMismoCliente() {
         val urls = ArrayList<String>()
-        fun w(cab: String, carga: Int = 200) = Wms("https://x/a", "", "", "contenedor") { u0 -> val u = URLDecoder.decode(u0, "UTF-8"); urls += u; when {
-            "ob_stop_dtl" in u && carga != 200 -> carga to ""
-            "ob_stop_dtl" in u && "load_nbr=C1" in u -> 200 to """{"results":[{"lpn":"L1","estado":"Loaded","orden":"10"},{"lpn":"L2","estado":"Loaded","orden":"20"},{"lpn":"L3","estado":"Loaded","orden":"20"},{"lpn":"L4","estado":"Packed","orden":"21"}]}"""
-            "ob_stop_dtl" in u -> 200 to """{"results":[{"carga":"C1"}]}"""
-            "isnull=true" in u -> 200 to """{"results":[{"wms":3,"orden":"10","estado":"Loaded"},{"wms":4,"orden":"20","estado":"Loaded","creada":"2026-12-22T08:00:00"},{"wms":5,"orden":"12","estado":"Created"},{"wms":6,"orden":"13","estado":"Partly Loaded","creada":"2026-12-22T08:00:00"}]}"""
-            "order_shipped_ts__gte" in u -> 200 to """{"results":[{"wms":7,"orden":"14","estado":"Shipped","salida":"2026-12-30T09:15:00-05:00"}]}"""
-            else -> 200 to """{"results":[$cab]}""" } }
-        val cab = """{"id":3,"cust_name":"Grupo A","facility_id":{"id":7,"key":"PA2"}}"""
-        val l = w(cab).sugerir("10", "2026-11-15", "2026-12-29")
-        assertEquals(listOf("20" to "C1", "13" to "", "14" to ""), l.map { it.numero to it.carga })
-        assertTrue(l[0].nota.startsWith("2 bultos")); assertTrue("30/12/2026 09:15" in l[2].nota); assertTrue("22/12/2026" in l[1].nota)
-        assertTrue(urls.any { "create_ts__gte=2026-11-15T00:00:00" in it && "cust_name=Grupo A" in it && "facility_id=7" in it })
-        assertEquals(listOf("20", "13", "14"), w(cab, 400).sugerir("10", "2026-11-15", "2026-12-29").map { it.numero })
-        assertEquals(listOf("20"), w("""{"id":3}""").sugerir("10", "2026-11-15", "2026-12-29").map { it.numero })
-        falla { w("""{"id":3}""", 503).sugerir("10", "2026-11-15", "2026-12-29") }
-        assertEquals(listOf("0006", "0007"), Practica().sugerir("5", "2026-11-15", "2026-12-29").map { it.numero })
+        fun cab(id: Int, n: String, p: String, b: String) = """{"id":$id,"order_nbr":"$n","status_id":90,"facility_id":{"id":2,"key":"$b","url":"u"},"dest_facility_id":null,"cust_name":"TRADE CORP","cust_country":"$p","cust_nbr":"0080000$id","shipto_name":"(X) TIENDA","ord_date":"2026-12-21","req_ship_date":"2026-12-30","destination_company_id":{"id":9,"key":"0080000$id"}}"""
+        fun fila(id: Int, n: String, p: String, b: String, ped: String = "2026-12-30", nom: String = "TRADE CORP") = """{"wms":$id,"orden":"$n","pais":"$p","fecha":"2026-12-21","pedida":"$ped","bodega":"$b","nombre":"$nom"}"""
+        fun w(almacen: String = "", nombre: Int = 200, enLote: Int = 200, todoCae: Boolean = false) = Wms("https://x/a", almacen, "", "contenedor") { u0 -> val u = URLDecoder.decode(u0, "UTF-8"); urls += u; when {
+            todoCae && "gte" in u -> 503 to ""
+            "container?" in u && "order_id__in=" in u -> if (enLote != 200) enLote to "" else 200 to """{"results":[{"lpn":"A1","estado":"Shipped","wms":197},{"lpn":"A2","estado":"Shipped","wms":197},{"lpn":"B1","estado":"Loaded","wms":198},{"lpn":"C1","estado":"Packed","wms":199}]}"""
+            "container?" in u -> 200 to """{"results":[{"lpn":"Z${u.substringAfter("order_id=").substringBefore("&")}","estado":"Shipped"}]}"""
+            "gte" in u && "cust_name=" in u && nombre != 200 -> nombre to ""
+            "order_shipped_ts__gte" in u -> 200 to """{"results":[${fila(150, "0080190150", "Panama", "PA1", "2026-12-24")},${fila(197, "0080190197", "Costa Rica", "PA1")},${fila(196, "0080190196", "Nicaragua", "PA1")},${fila(300, "0080190300", "Peru", "PA1", nom = "OTRO")}]}"""
+            "isnull" in u -> 200 to """{"results":[${fila(198, "0080190198", "Costa Rica", "PA2")},${fila(199, "0080190199", "Costa Rica", "PA2")}]}"""
+            "facility_id__code=PA1" in u && "0080190198" in u -> 404 to ""
+            "order_nbr=0080190196" in u -> 200 to """{"results":[${cab(196, "0080190196", "Nicaragua", "PA1")}]}"""
+            "order_nbr=0080190198" in u -> 200 to """{"results":[${cab(198, "0080190198", "Costa Rica", "PA2")}]}"""
+            else -> 404 to "" } }
+        val f = w(); val o = f.abrir("80190196").single()
+        assertEquals("0080190196", o.numero); assertEquals("TRADE CORP, Nicaragua", o.destino); assertEquals("NICARAGUA · 21/12 · Enviado · PA1", o.resumen)
+        val l = f.delCliente(f.orden("0080190196"), "2026-12-20", "2026-11-15")
+        assertEquals(listOf("0080190197", "0080190198"), l.map { it.numero }) // sin la escaneada, la de otro cliente ni las que no tienen LPN cargados
+        assertEquals("COSTA RICA · 21/12 · Enviado · PA1", l[0].resumen); assertEquals("COSTA RICA · 21/12 · Cargado · PA2", l[1].resumen); assertEquals(2, l[0].meta)
+        assertTrue(urls.any { "cust_name=TRADE CORP" in it && "order_shipped_ts__gte=2026-12-20T00:00:00" in it }); assertFalse(urls.any { "gte" in it && "facility_id=" in it })
+        val sinNombre = w(nombre = 400); assertEquals(listOf("0080190197", "0080190198"), sinNombre.delCliente(sinNombre.orden("0080190196"), "a", "b").map { it.numero })
+        val uno = w(enLote = 400); assertEquals("0080190150", uno.delCliente(uno.orden("0080190196"), "a", "b").last().numero)
+        assertTrue(falla { val x = w(todoCae = true); x.delCliente(x.orden("0080190196"), "a", "b") } is Caido)
+        assertEquals("PA2", w(almacen = "PA1").abrir("80190198").single().bodega) // está en otra bodega
+        assertTrue(falla { w().abrir("0080199999") } is NoExiste)
+        assertEquals(listOf("0006", "0011"), Practica().let { it.delCliente(it.orden("5"), "", "") }.map { it.numero }.sorted())
     }
 
     @Test fun versionConNovedades() {

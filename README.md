@@ -48,6 +48,10 @@ Solo los LPN que el WMS tenga en estatus **Loaded** (cargado) o **Shipped** (env
 
 En curso: *Historial*, tocar la verificación, **Anular**. Ya cerrada: **Opciones, Eliminar**, con motivo y la contraseña de un administrador. Su PDF pasa a `Informes\Eliminadas`, marcado SIN VALIDEZ, y todo queda en la auditoría.
 
+## Órdenes del mismo camión
+
+Al escanear una orden, la app busca las demás con el mismo **nombre** de cliente (`cust_name`), de cualquier país y bodega, con LPN cargados o enviados en los últimos 10 días (configurable). El agente marca las que se van. Escanear una orden que no está en la lista la agrega.
+
 ## Si el WMS no responde
 
 La app ofrece **Contar sin WMS**: se escribe el destinatario y la cantidad de bultos, y se escanean los LPN. Con varias entregas, el código de cada una cambia a cuál se suman. Cuando el WMS vuelve, la app compara sola y vuelve a mandar el informe con el resultado. Para practicar: entrega 0099. En Ajustes se puede exigir un administrador o prohibirlo.

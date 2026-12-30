@@ -6,8 +6,12 @@ data class Orden(val numero: String, val wmsId: String, val cliente: String, val
             /** LPN de la orden que el WMS no tiene cargados ni enviados, con su estatus. No se cuentan. */
             val noCargados: Map<String, String> = emptyMap(),
             /** Abierta con el WMS caído: lpns son los que se van escaneando y declarados, los bultos que dice el papel. */
-            val sinWms: Boolean = false, val declarados: Int = 0, val conciliacion: String = "") {
+            val sinWms: Boolean = false, val declarados: Int = 0, val conciliacion: String = "",
+            val pais: String = "", val fecha: String = "", val bodega: String = "", val estado: String = "") {
     fun conCliente(c: String) = copy(cliente = c, clienteManual = true)
+    val destino get() = if (pais.isEmpty()) cliente else "$cliente, $pais"
+    /** "COSTA RICA · 21/12 · Enviado · PA1" */
+    val resumen get() = listOf(pais.uppercase(), fechaVista(fecha).take(5), estado, bodega).filter { it.isNotEmpty() }.joinToString(" · ")
     val meta get() = if (sinWms) declarados else lpns.size
 }
 
@@ -37,8 +41,7 @@ class Lectura(val lpn: String, val usuario: String, val fecha: String, val manua
 object Estatus {
     private val PERMITIDOS = setOf("loaded", "shipped", "cargado", "cargada", "enviado", "enviada")
     fun permite(e: String) = e.trim().lowercase() in PERMITIDOS
-    /** Estatus de la orden completa: también vale si está cargada en parte, porque después se revisa LPN por LPN. */
-    fun ordenEnSalida(e: String) = e.lowercase().let { s -> listOf("loaded", "shipped", "cargad", "enviad").any { it in s } && !s.startsWith("not") && !s.startsWith("no ") }
+    fun enviado(e: String) = e.trim().lowercase() in setOf("shipped", "enviado", "enviada")
     fun nombre(e: String) = e.ifBlank { "sin estatus" }
     /** "10 en Packed, 2 en Picked" */
     fun resumen(m: Collection<String>) = m.groupingBy(::nombre).eachCount().entries.joinToString { "${it.value} en ${it.key}" }
