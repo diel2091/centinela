@@ -203,40 +203,60 @@ class CentinelaTest {
     }
 
     @Test fun informeSinWms() {
-        fun d(n: Int, r: String) = DatosInforme("5", "C", true, "", 2, "2026-12-29 10:00:00", "2026-12-29 11:00:05", "Ana", "Ana", "AB1", "Luis", "", "falta uno", listOf(lec(a), lec(b)).take(n), emptyList(), "P", 1, false, "", "V123", "T456", true, r)
+        fun d(n: Int, r: String) = DatosInforme("5", "C", true, "", 2, "2026-12-29 10:00:00", "2026-12-29 11:00:05", "Ana", "Ana", "AB1", "Luis", "", "falta uno", listOf(lec(a), lec(b)).take(n), emptyList(), "P", 1, false, "", "V123", "T456", true, r, "C", "0070000301", "0080000428")
         val p = Papel(); Informe(d(1, ""), p, 1).dibujar()
-        listOf("INCOMPLETA", "1 de 2", "V123", "T456", "Pendiente de confirmar con el WMS.").forEach { assertTrue(it, it in p.textos) }
+        listOf("INCOMPLETA", "1 de 2", "V123", "T456", "0070000301", "0080000428", "Pendiente de confirmar con el WMS.").forEach { assertTrue(it, it in p.textos) }
         val q = Papel(); Informe(d(2, "Coincide con el WMS: 2 bultos."), q, 1).dibujar(); assertTrue("COMPLETA" in q.textos)
     }
 
-    /** Forma real de order_hdr en el WMS (30/12/2026), con nombres inventados: tres órdenes, dos países y dos bodegas. */
-    @Test fun ordenesDelMismoCliente() {
+    /** Forma real de order_hdr en el WMS (30/12/2026), con nombres inventados: el visor 50008 lleva la 197 (PA1) y la 198 (PA2). */
+    @Test fun ordenesDelVisorYDelCliente() {
         val urls = ArrayList<String>()
-        fun cab(id: Int, n: String, p: String, b: String) = """{"id":$id,"order_nbr":"$n","status_id":90,"facility_id":{"id":2,"key":"$b","url":"u"},"dest_facility_id":null,"cust_name":"TRADE CORP","cust_country":"$p","cust_nbr":"0080000$id","shipto_name":"(X) TIENDA","ord_date":"2026-12-21","req_ship_date":"2026-12-30","destination_company_id":{"id":9,"key":"0080000$id"}}"""
-        fun fila(id: Int, n: String, p: String, b: String, ped: String = "2026-12-30", nom: String = "TRADE CORP") = """{"wms":$id,"orden":"$n","pais":"$p","fecha":"2026-12-21","pedida":"$ped","bodega":"$b","nombre":"$nom"}"""
-        fun w(almacen: String = "", nombre: Int = 200, enLote: Int = 200, todoCae: Boolean = false) = Wms("https://x/a", almacen, "", "contenedor") { u0 -> val u = URLDecoder.decode(u0, "UTF-8"); urls += u; when {
-            todoCae && "gte" in u -> 503 to ""
-            "container?" in u && "order_id__in=" in u -> if (enLote != 200) enLote to "" else 200 to """{"results":[{"lpn":"A1","estado":"Shipped","wms":197},{"lpn":"A2","estado":"Shipped","wms":197},{"lpn":"B1","estado":"Loaded","wms":198},{"lpn":"C1","estado":"Packed","wms":199}]}"""
-            "container?" in u -> 200 to """{"results":[{"lpn":"Z${u.substringAfter("order_id=").substringBefore("&")}","estado":"Shipped"}]}"""
-            "gte" in u && "cust_name=" in u && nombre != 200 -> nombre to ""
-            "order_shipped_ts__gte" in u -> 200 to """{"results":[${fila(150, "0080190150", "Panama", "PA1", "2026-12-24")},${fila(197, "0080190197", "Costa Rica", "PA1")},${fila(196, "0080190196", "Nicaragua", "PA1")},${fila(300, "0080190300", "Peru", "PA1", nom = "OTRO")}]}"""
-            "isnull" in u -> 200 to """{"results":[${fila(198, "0080190198", "Costa Rica", "PA2")},${fila(199, "0080190199", "Costa Rica", "PA2")}]}"""
-            "facility_id__code=PA1" in u && "0080190198" in u -> 404 to ""
-            "order_nbr=0080190196" in u -> 200 to """{"results":[${cab(196, "0080190196", "Nicaragua", "PA1")}]}"""
-            "order_nbr=0080190198" in u -> 200 to """{"results":[${cab(198, "0080190198", "Costa Rica", "PA2")}]}"""
-            else -> 404 to "" } }
-        val f = w(); val o = f.abrir("80190196").single()
-        assertEquals("0080190196", o.numero); assertEquals("TRADE CORP, Nicaragua", o.destino); assertEquals("NICARAGUA · 21/12 · Enviado · PA1", o.resumen)
-        val l = f.delCliente(f.orden("0080190196"), "2026-12-20", "2026-11-15")
-        assertEquals(listOf("0080190197", "0080190198"), l.map { it.numero }) // sin la escaneada, la de otro cliente ni las que no tienen LPN cargados
-        assertEquals("COSTA RICA · 21/12 · Enviado · PA1", l[0].resumen); assertEquals("COSTA RICA · 21/12 · Cargado · PA2", l[1].resumen); assertEquals(2, l[0].meta)
-        assertTrue(urls.any { "cust_name=TRADE CORP" in it && "order_shipped_ts__gte=2026-12-20T00:00:00" in it }); assertFalse(urls.any { "gte" in it && "facility_id=" in it })
-        val sinNombre = w(nombre = 400); assertEquals(listOf("0080190197", "0080190198"), sinNombre.delCliente(sinNombre.orden("0080190196"), "a", "b").map { it.numero })
-        val uno = w(enLote = 400); assertEquals("0080190150", uno.delCliente(uno.orden("0080190196"), "a", "b").last().numero)
-        assertTrue(falla { val x = w(todoCae = true); x.delCliente(x.orden("0080190196"), "a", "b") } is Caido)
-        assertEquals("PA2", w(almacen = "PA1").abrir("80190198").single().bodega) // está en otra bodega
+        class O(val id: Int, val pais: String, val bod: String, val tr: String, val ship: String, val cli: String = "TRADE CORP", val enviada: Boolean = true)
+        val todas = listOf(O(194, "Panama", "PA1", "0000050007", "TIENDA DS.V"), O(196, "Nicaragua", "PA1", "0000050006", "(NI) TIENDA"), O(197, "Costa Rica", "PA1", "0000050008", "(CR) TIENDA"),
+            O(198, "Costa Rica", "PA2", "0000050008", "(CR) TIENDA"), O(199, "Costa Rica", "PA4", "0000050008", "(CR) TIENDA", enviada = false), O(300, "Peru", "PA1", "0000050099", "OTRA", "OTRO"))
+        fun cab(o: O) = """{"id":${o.id},"order_nbr":"0080190${o.id}","facility_id":{"id":2,"key":"${o.bod}"},"dest_facility_id":null,"cust_name":"${o.cli}","cust_country":"${o.pais}","shipto_name":"${o.ship}","ord_date":"2026-12-21","req_ship_date":"2026-12-30","cust_field_1":"${o.tr}","ref_nbr":"0070000301","cust_nbr":"0080000${o.id}"}"""
+        fun fila(o: O) = """{"wms":${o.id},"orden":"0080190${o.id}","pais":"${o.pais}","fecha":"2026-12-21","pedida":"2026-12-30","bodega":"${o.bod}","nombre":"${o.cli}","destinatario":"${o.ship}","transporte":"${o.tr}","num_cliente":"0070000301","num_destino":"0080000${o.id}"}"""
+        fun w(almacen: String = "", nombre: Int = 200, lote: Int = 200, cae: Boolean = false) = Wms("https://x/a", almacen, "", "contenedor") { u0 ->
+            val u = URLDecoder.decode(u0, "UTF-8"); urls += u
+            fun v(k: String) = u.substringAfter("?").split("&").firstOrNull { it.startsWith("$k=") }?.substringAfter("=")
+            fun res(l: List<String>) = if (l.isEmpty()) 404 to "" else 200 to """{"results":[${l.joinToString()}]}"""
+            fun lpn(id: Int) = """{"lpn":"L$id","estado":"${if (id == 199) "Packed" else if (id == 198) "Loaded" else "Shipped"}","wms":$id}"""
+            val ruta = "cntr_inv__to_from_inv__order_dtl_id__order_id"
+            when {
+                "container?" in u && v("${ruta}__in") != null -> if (lote != 200) lote to "" else res(v("${ruta}__in")!!.split(",").map { lpn(it.toInt()) })
+                "container?" in u -> res(listOf(lpn(v(ruta)!!.toInt())))
+                "gte" in u && cae -> 503 to ""
+                "gte" in u && v("cust_name") != null && nombre != 200 -> nombre to ""
+                else -> todas.filter { o -> (v("order_nbr")?.let { it == "0080190${o.id}" } ?: true) && (v("facility_id__code")?.let { it == o.bod } ?: true) && (v("cust_name")?.let { it == o.cli } ?: true) &&
+                    (v("cust_field_1")?.let { it == o.tr } ?: true) && ("isnull" !in u || !o.enviada) && ("order_shipped_ts__gte" !in u || o.enviada) }.let { l -> res(l.map { if ("values_list" in u) fila(it) else cab(it) }) }
+            } }
+        fun otras(f: Fuente, n: String) = f.delCliente(f.orden(n), "2026-12-20", "2026-11-15").map { it.numero.takeLast(3) }
+        // Da lo mismo cuál se escanee: siempre salen las demás, y primero las del mismo visor.
+        assertEquals(listOf("198", "199", "194", "196"), otras(w(), "0080190197"))
+        assertEquals(listOf("197", "199", "194", "196"), otras(w(), "0080190198"))
+        assertEquals(listOf("194", "197", "198", "199"), otras(w(), "0080190196"))
+        assertEquals(listOf("198", "199", "194", "196"), otras(w(nombre = 400), "0080190197"))
+        assertEquals(listOf("198", "199", "194", "196"), otras(w(lote = 400), "0080190197"))
+        assertTrue(falla { otras(w(cae = true), "0080190197") } is Caido)
+        assertTrue(urls.filter { "gte" in it || "cust_field_1=" in it }.none { "facility_id=" in it || "facility_id__code=" in it.substringBefore("values_list") })
+        val o = w().abrir("80190197").single()
+        assertEquals("(CR) TIENDA, Costa Rica", o.destino); assertEquals("TRADE CORP", o.cliente); assertEquals("0000050008", o.transporte); assertEquals("0070000301" to "0080000197", o.numCliente to o.numDestino); assertEquals("COSTA RICA · 21/12 · Enviado · PA1", o.resumen)
+        val l = w().delCliente(w().orden("0080190197"), "a", "b"); assertEquals("Cargado", l[0].estado); assertEquals("0070000301" to "0080000198", l[0].numCliente to l[0].numDestino); assertTrue(l[1].lpns.isEmpty()); assertEquals(1, l[1].noCargados.size)
+        // También se puede escanear o escribir el transporte: trae el visor completo, menos lo que no está cargado.
+        listOf("50008", "0000050008").forEach { t -> assertEquals(t, listOf("197", "198"), w().abrir(t).map { it.numero.takeLast(3) }); assertEquals(mapOf("0000050008" to "50008"), Cierre.visoresConocidos(w().abrir(t))) }
+        assertTrue(Cierre.visoresConocidos(w().abrir("80190197")).isEmpty())
+        assertEquals("PA2", w(almacen = "PA1").abrir("80190198").single().bodega)
         assertTrue(falla { w().abrir("0080199999") } is NoExiste)
-        assertEquals(listOf("0006", "0011"), Practica().let { it.delCliente(it.orden("5"), "", "") }.map { it.numero }.sorted())
+        assertEquals(listOf("0011", "0006", "0012"), Practica().let { it.delCliente(it.orden("5"), "", "") }.map { it.numero })
+        assertEquals(listOf("0005", "0011"), Practica().abrir("500").map { it.numero }.sorted())
+    }
+
+    @Test fun variosVisoresEnUnCamion() {
+        fun o(n: String, t: String) = Orden(n, n, "C", null, setOf("L$n"), transporte = t)
+        assertEquals(listOf("50006", "50008"), Cierre.transportes(listOf(o("1", "50008"), o("2", "50008"), o("3", "50006"))))
+        assertEquals(listOf(""), Cierre.transportes(listOf(o("1", ""))))
+        assertTrue(Cierre.visorRepetido(listOf("a-1", "A1"))); assertFalse(Cierre.visorRepetido(listOf("", "", "A1", "A2")))
     }
 
     @Test fun versionConNovedades() {

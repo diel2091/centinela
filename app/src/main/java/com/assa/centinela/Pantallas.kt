@@ -71,7 +71,7 @@ class InicioActivity : Pantalla() {
     override fun armar() {
         barra("Centinela $version", ::menu)
         val c = columna(12); raiz.mas(c, 0)
-        c.mas(texto("Escanea o escribe la orden o el transporte", 14f, SUAVE), 0)
+        c.mas(texto("Escanea el visor o una orden", 14f, SUAVE), 0)
         cod = campo("Ej. 0005", mayus = true)
         cod.setOnEditorActionListener { _, _, e -> if (e == null || e.action == KeyEvent.ACTION_DOWN) abrir(cod.text.toString()); true }
         c.mas(LinearLayout(this).apply { mas(cod, peso = 1f, alto = dp(48)); mas(boton("Abrir", true) { abrir(cod.text.toString()) }, alto = dp(48)) }, 4)
@@ -142,8 +142,11 @@ fun Pantalla.imprimirInforme(id: Long, fin: () -> Unit = {}) {
     }) { n -> avisar(if (n == 1) "Informe enviado a la impresora." else "Se enviaron $n informes a la impresora, uno por entrega.", fin) }
 }
 
-/** Una orden de la lista. previa: cuándo se verificó antes en esta PDT, o vacío. */
-class Candidata(val o: Orden, val previa: String, var marcada: Boolean)
+/** Encabezado de un visor dentro de la lista: al tocarlo marca o desmarca todas sus órdenes. */
+private class Grupo(val transporte: String, val l: List<Candidata>) { val libres = l.filter { it.bloqueo.isEmpty() } }
+
+/** Una orden de la lista. previa: cuándo se verificó antes en esta PDT. bloqueo: por qué no se puede escoger, o vacío. */
+class Candidata(val o: Orden, val previa: String, var marcada: Boolean, val bloqueo: String = "")
 private class Hallazgo(val lista: List<Candidata>, val abierta: Pair<Orden, Verif>?, val fallo: String)
 
 /** Trae del WMS la orden (o transporte) y las demás del mismo nombre de cliente. */
@@ -151,16 +154,27 @@ private fun Pantalla.buscarOrden(t: String, error: (Exception) -> Unit, listo: (
     val db = Datos.de(this); val cfg = Config(this); val practica = !cfg.real
     fun ver(o: Orden, m: Boolean): Pair<Candidata, Verif?> {
         val p = db.previas(o, practica)
-        return Candidata(o, p.firstOrNull()?.cerrada?.let(::fechaVista).orEmpty(), m) to p.firstOrNull { it.estado == "abierta" }
+        val a = p.firstOrNull { it.estado == "abierta" }
+        val no = when {
+            a != null -> "YA ESTÁ EN UN CONTEO EN CURSO (${a.contados}/${a.total})"
+            o.lpns.isEmpty() && o.noCargados.isNotEmpty() -> "SIN CARGAR EN EL WMS: ${Estatus.resumen(o.noCargados.values)}"
+            o.lpns.isEmpty() -> "SIN LPN EN EL WMS"
+            else -> ""
+        }
+        return Candidata(o, p.firstOrNull { it.cerrada.isNotEmpty() }?.cerrada?.let(::fechaVista).orEmpty(), m && no.isEmpty(), no) to a
     }
     trabajar("Buscando en el WMS…", {
         val f = cfg.fuente(); var fallo = ""
         val suyas = f.abrir(codigoValido(t)).map { ver(it, true) }
         val abierta = suyas.firstOrNull { it.second != null }?.let { (c, v) -> c.o to v!! }
         // Si esta consulta falla no se detiene nada: se avisa en la lista y se agregan a mano.
-        val otras = if (abierta != null || suyas.size != 1 || suyas[0].first.o.carga != null) emptyList() else try {
+        val otras = if (suyas[0].first.o.carga != null) emptyList() else try {
             fun hace(d: Int) = fecha(System.currentTimeMillis() - d * 86_400_000L).take(10)
-            f.delCliente(f.orden(suyas[0].first.o.numero), hace(cfg.dias), hace(maxOf(45, cfg.dias))).map { ver(it, false) }.filter { it.second == null }
+            f.delCliente(f.orden(suyas[0].first.o.numero), hace(cfg.dias), hace(maxOf(45, cfg.dias)))
+                .filter { x -> suyas.none { it.first.o.wmsId == x.wmsId } }
+                // Las que no tienen ni un LPN solo interesan si son del mismo visor.
+                .filter { it.lpns.isNotEmpty() || it.noCargados.isNotEmpty() || (it.transporte.isNotEmpty() && it.transporte == suyas[0].first.o.transporte) }
+                .map { ver(it, it.transporte.isNotEmpty() && it.transporte == suyas[0].first.o.transporte && db.previas(it, practica).isEmpty()) }
         } catch (e: ErrorWms) { fallo = e.message.orEmpty(); emptyList() }
         Hallazgo((suyas + otras).map { it.first }, abierta, fallo)
     }, error, listo)
@@ -169,8 +183,9 @@ private fun Pantalla.buscarOrden(t: String, error: (Exception) -> Unit, listo: (
 /** Consulta el WMS, deja escoger qué órdenes se van y las guarda. Lo usan Inicio y Conteo. */
 fun Pantalla.abrirOrden(t: String, verif: Long?, fin: () -> Unit, listo: (Long) -> Unit) {
     val db = Datos.de(this); val practica = !Config(this).real
+    var destino = verif
     fun guardar(l: List<Orden>) {
-        fun ya(o: List<Orden>) = trabajar("Guardando…", { db.agregarOrdenes(verif, o, practica) }, { avisar(mensajeDe(it)) }, listo)
+        fun ya(o: List<Orden>) = trabajar("Guardando…", { db.agregarOrdenes(destino, o, practica) }, { avisar(mensajeDe(it)) }, listo)
         val sin = l.filter { it.cliente.isEmpty() }
         if (sin.isEmpty()) ya(l) else pedirCliente(sin.joinToString { it.numero }, "") { c -> ya(l.map { if (it.cliente.isEmpty()) it.conCliente(c) else it }) }
     }
@@ -180,11 +195,17 @@ fun Pantalla.abrirOrden(t: String, verif: Long?, fin: () -> Unit, listo: (Long) 
     }) { h ->
         fin()
         val a = h.abierta
+        val hay = h.lista.any { it.bloqueo.isEmpty() }
         when {
             a == null -> elegirOrdenes(h.lista, h.fallo, verif, ::guardar)
-            a.second.id == verif -> avisar("La orden ${a.first.numero} ya está en esta verificación.")
-            verif == null -> listo(a.second.id)
-            else -> avisar("La orden ${a.first.numero} ya está en otra verificación en curso de esta PDT.")
+            verif != null && a.second.id != verif -> avisar("La orden ${a.first.numero} ya está en otra verificación en curso de esta PDT.")
+            verif != null && !hay -> avisar("La orden ${a.first.numero} ya está en esta verificación y no hay más órdenes por agregar.")
+            verif != null -> elegirOrdenes(h.lista, h.fallo, verif, ::guardar)
+            // Antes se iba directo al conteo sin decir nada, y parecía que no había más órdenes.
+            else -> AlertDialog.Builder(this).setTitle("Orden ${a.first.numero}")
+                .setMessage("Ya está en un conteo en curso: ${a.second.contados} de ${a.second.total} bultos.\nÓrdenes: ${a.second.ordenes}")
+                .setPositiveButton("Continuar conteo") { _, _ -> listo(a.second.id) }
+                .setNegativeButton("Agregarle más órdenes") { _, _ -> destino = a.second.id; elegirOrdenes(h.lista, h.fallo, destino, ::guardar) }.show()
         }
     }
 }
@@ -206,15 +227,17 @@ fun Pantalla.elegirOrdenes(inicial: List<Candidata>, fallo: String, verif: Long?
         setPadding(dp(8), dp(3), dp(8), dp(3))
         mas(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); setPadding(dp(10), dp(8), dp(12), dp(8))
-            background = if (c.marcada) forma(0xFFE3F0FF.toInt(), AZUL) else forma(Color.WHITE, LINEA)
-            mas(texto(if (c.marcada) "✔" else "", 20f, Color.WHITE, true).apply { gravity = Gravity.CENTER; minWidth = dp(32); minHeight = dp(32)
+            background = if (c.bloqueo.isNotEmpty()) forma(0xFFEFF2F5.toInt(), LINEA) else if (c.marcada) forma(0xFFE3F0FF.toInt(), AZUL) else forma(Color.WHITE, LINEA)
+            if (c.bloqueo.isEmpty()) mas(texto(if (c.marcada) "✔" else "", 20f, Color.WHITE, true).apply { gravity = Gravity.CENTER; minWidth = dp(32); minHeight = dp(32)
                 background = if (c.marcada) forma(AZUL, AZUL, 6) else forma(Color.WHITE, 0xFF758CA4.toInt(), 6) })
             mas(columna().apply {
                 mas(LinearLayout(context).apply {
                     mas(texto(c.o.numero, 19f, negrita = true).apply { setSingleLine() }, peso = 1f)
-                    mas(texto("${c.o.meta} ${if (c.o.meta == 1) "bulto" else "bultos"}", 16f, negrita = true))
+                    if (c.bloqueo.isEmpty()) mas(texto("${c.o.meta} ${if (c.o.meta == 1) "bulto" else "bultos"}", 16f, negrita = true))
                 }, 0)
                 mas(texto(if (c.o.sinWms) "MANUAL, SIN WMS" else c.o.resumen, 15f, if (c.o.sinWms) AMBAR else SUAVE), 0)
+                if (c.o.destinatario.isNotEmpty()) mas(texto(c.o.destinatario + if (c.o.numDestino.isEmpty()) "" else " · ${sinCeros(c.o.numDestino)}", 14f, TINTA), 0)
+                if (c.bloqueo.isNotEmpty()) mas(texto(c.bloqueo, 14f, ROJO, true), 0)
                 if (c.previa.isNotEmpty()) mas(texto("YA VERIFICADA ${c.previa}", 14f, ROJO, true), 0)
             }, peso = 1f)
         }, 0)
@@ -224,9 +247,10 @@ fun Pantalla.elegirOrdenes(inicial: List<Candidata>, fallo: String, verif: Long?
         override fun getItem(p: Int) = filas[p]
         override fun getItemId(p: Int) = p.toLong()
         override fun areAllItemsEnabled() = false
-        override fun isEnabled(p: Int) = filas[p] is Candidata
+        override fun isEnabled(p: Int) = when (val f = filas[p]) { is Candidata -> f.bloqueo.isEmpty(); is Grupo -> f.libres.isNotEmpty(); else -> false }
         override fun getView(p: Int, v: View?, g: android.view.ViewGroup): View = when (val f = filas[p]) {
             is Candidata -> tarjeta(f)
+            is Grupo -> texto((if (f.libres.isNotEmpty() && f.libres.all { it.marcada }) "☑" else "☐") + "  Visor, transporte ${sinCeros(f.transporte)} (${f.l.size} ${if (f.l.size == 1) "orden" else "órdenes"})", 16f, AZUL, true).apply { minHeight = dp(44); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(6), dp(12), 0) }
             else -> texto(f.toString(), 17f, negrita = true).apply { setPadding(dp(12), dp(10), dp(12), dp(4)) }
         }
     }
@@ -236,7 +260,8 @@ fun Pantalla.elegirOrdenes(inicial: List<Candidata>, fallo: String, verif: Long?
     }
     fun pintar(ver: Candidata? = null) {
         Sesion.tocar()
-        filas = cands.groupBy { it.o.cliente }.flatMap { (c, l) -> listOf<Any>(c.ifEmpty { "Cliente por escribir" }) + l }
+        filas = cands.groupBy { it.o.cliente }.flatMap { (c, l) -> listOf<Any>(c.ifEmpty { "Cliente por escribir" } + (l.map { it.o.numCliente }.distinct().singleOrNull()?.takeIf { it.isNotEmpty() }?.let { "\nCliente ${sinCeros(it)}" } ?: "")) + l.groupBy { it.o.transporte }.flatMap { (t, g) -> (if (t.isEmpty()) emptyList() else listOf<Any>(Grupo(t, g))) + g.sortedBy { it.bloqueo.isNotEmpty() } } } +
+            (if (cands.size == 1 && aviso.visibility == View.GONE) listOf<Any>("No hay más órdenes de este visor ni de este cliente.") else emptyList())
         adaptador.notifyDataSetChanged()
         val m = cands.filter { it.marcada }
         total.text = "${m.size} ${if (m.size == 1) "orden" else "órdenes"} · ${m.sumOf { it.o.meta }} bultos"
@@ -253,14 +278,16 @@ fun Pantalla.elegirOrdenes(inicial: List<Candidata>, fallo: String, verif: Long?
     fun agregar(t: String) {
         val cod = t.trim().uppercase()
         if (ocupado || cod.isEmpty()) return
-        cands.firstOrNull { sinCeros(it.o.numero) == sinCeros(cod) }?.let { it.marcada = true; Sonidos.de(this).ok(); return pintar(it) }
+        cands.firstOrNull { sinCeros(it.o.numero) == sinCeros(cod) }?.let {
+            if (it.bloqueo.isNotEmpty()) { Sonidos.de(this).error(); return avisar("Orden ${it.o.numero}\n\n${it.bloqueo}") }
+            it.marcada = true; Sonidos.de(this).ok(); return pintar(it) }
         ocupado = true
         buscarOrden(cod, { e ->
             ocupado = false
             if (e is Caido || e is NoExiste) manual(cod, e, verif, null) { sumar(listOf(it)) } else { Sonidos.de(this).error(); avisar(mensajeDe(e)) }
         }) { h ->
             ocupado = false
-            if (h.abierta != null) { Sonidos.de(this).error(); avisar("La orden ${h.abierta.first.numero} ya está en una verificación en curso de esta PDT.") }
+            if (h.abierta != null && h.lista.none { it.marcada }) { Sonidos.de(this).error(); avisar("La orden ${h.abierta.first.numero} ya está en una verificación en curso de esta PDT.") }
             else { Sonidos.de(this).ok(); if (h.fallo.isNotEmpty()) avisoDe(h.fallo); sumar(h.lista) }
         }
     }
@@ -271,14 +298,17 @@ fun Pantalla.elegirOrdenes(inicial: List<Candidata>, fallo: String, verif: Long?
         val rep = m.filter { it.previa.isNotEmpty() }
         if (rep.isEmpty()) seguir() else preguntar("Ya se verificaron antes en esta PDT:\n" + rep.joinToString("\n") { "${it.o.numero}, ${it.previa}" } + "\n\n¿Verificar de nuevo?", "Verificar", ::seguir)
     }
-    lista.setOnItemClickListener { _, _, p, _ -> (filas[p] as? Candidata)?.let { it.marcada = !it.marcada; pintar() } }
-    caja.mas(texto("¿Cuáles se van en este camión?", 15f, SUAVE).apply { setPadding(dp(12), dp(8), dp(12), 0) }, 0)
+    lista.setOnItemClickListener { _, _, p, _ ->
+        (filas[p] as? Grupo)?.let { g -> val v = g.libres.any { !it.marcada }; g.libres.forEach { it.marcada = v }; pintar() }
+        (filas[p] as? Candidata)?.takeIf { it.bloqueo.isEmpty() }?.let { it.marcada = !it.marcada; pintar() }
+    }
+    caja.mas(texto("¿Cuáles se van en este camión? Las del mismo visor ya vienen marcadas.", 14f, SUAVE).apply { setPadding(dp(12), dp(8), dp(12), 0) }, 0)
     caja.mas(aviso, 4); avisoDe(fallo)
     caja.mas(lista, 0, 1f)
     caja.mas(columna(8).apply {
         setBackgroundColor(Color.WHITE)
         mas(boton("+ Agregar otra orden (o escanéala)") {
-            val o = campo("Número de orden", mayus = true)
+            val o = campo("Número de orden o de transporte", mayus = true)
             val propio = alEscanear
             val f = formulario("Agregar otra orden", "Buscar", listOf(o)) { agregar(o.text.toString()); true }
             alEscanear = { t -> f.dismiss(); agregar(t) }
@@ -499,21 +529,41 @@ class ConteoActivity : Pantalla() {
         val ok = c.completo
         val motivo = campo("Motivo de la diferencia"); fun pide(n: String, e: Exigencia) = n + if (e == Exigencia.OBLIGATORIO) " (obligatorio)" else " (opcional)"
         val cfg = config
-        val placa = campo(pide("Placa o contenedor", cfg.placa), mayus = true); val cond = campo(pide("Chofer", cfg.chofer)); val sello = campo(pide("Número de sello", cfg.sello), mayus = true)
-        val visor = campo(pide("Número de visor, escanéalo", cfg.visor), mayus = true); val transp = campo(pide("Número de transporte", cfg.transporte), mayus = true)
+        val usadas = datos.placas(!cfg.real)
+        val placa = campoSugerido(pide("Placa o contenedor", cfg.placa), usadas.map { it.first }, true)
+        val cond = campoSugerido(pide("Chofer", cfg.chofer), usadas.map { it.second }.filter { it.isNotEmpty() }.distinct())
+        val nota = texto("Es el chofer que vino la última vez con esa placa. Confírmalo.", 13f, AMBAR).apply { visibility = View.GONE }
+        fun ponerChofer() {
+            val ch = usadas.firstOrNull { it.first == Cierre.codigo(placa.text.toString()) }?.second.orEmpty()
+            if (ch.isNotEmpty() && cond.text.isEmpty()) { cond.setText(ch, false); nota.visibility = View.VISIBLE }
+        }
+        placa.setOnItemClickListener { _, _, _, _ -> ponerChofer() }
+        placa.setOnFocusChangeListener { _, f -> if (!f) ponerChofer() }
+        cond.setOnItemClickListener { _, _, _, _ -> nota.visibility = View.GONE }
+        val sello = campo(pide("Número de sello", cfg.sello), mayus = true)
+        val yaVisor = Cierre.visoresConocidos(c.ordenes)
+        val visores = Cierre.transportes(c.ordenes).filter { it !in yaVisor }.associateWith { campo("Escanéalo", mayus = true) }
+        fun rotulo(t: String) = "Visor" + (if (visores.size + yaVisor.size == 1) "" else if (t.isEmpty()) " de las órdenes sin transporte" else " del transporte ${sinCeros(t)}")
+        val transp = campo(pide("Número de transporte", cfg.transporte), mayus = true)
+        // El transporte viene del WMS con cada orden; solo se pide si a alguna le falta.
+        val exTransp = if (c.ordenes.all { it.transporte.isNotEmpty() }) Exigencia.OCULTO else cfg.transporte
+        val puestos = listOfNotNull(yaVisor.values.joinToString().takeIf { it.isNotEmpty() }?.let { "Visor: $it" }, c.ordenes.map { sinCeros(it.transporte) }.filter { it.isNotEmpty() }.distinct().joinToString().takeIf { it.isNotEmpty() }?.let { "Transporte: $it" })
         val t = (if (ok) "${c.total} de ${c.total} bultos." else "") + listOfNotNull(c.pendientes.takeIf { it > 0 }?.let { "Faltan $it de ${c.total} bultos." }, c.sobrantes.size.takeIf { it > 0 }?.let { "$it contados ya no figuran cargados en la orden." }).joinToString(" ") +
             c.noCargados.size.let { if (it == 0) "" else "\n$it bultos sin cargar en el WMS no deben salir en el camión." }
-        dialogo = formulario(if (ok) "Conteo completo" else "Hay diferencias", "Cerrar", listOfNotNull(texto(t), motivo.takeIf { !ok }, placa.takeIf { cfg.placa != Exigencia.OCULTO }, cond.takeIf { cfg.chofer != Exigencia.OCULTO }, visor.takeIf { cfg.visor != Exigencia.OCULTO }, transp.takeIf { cfg.transporte != Exigencia.OCULTO }, sello.takeIf { cfg.sello != Exigencia.OCULTO })) {
+        dialogo = formulario(if (ok) "Conteo completo" else "Hay diferencias", "Cerrar", listOfNotNull(texto(t), texto(puestos.joinToString("\n"), 14f, SUAVE).takeIf { puestos.isNotEmpty() }, motivo.takeIf { !ok }, placa.takeIf { cfg.placa != Exigencia.OCULTO }, cond.takeIf { cfg.chofer != Exigencia.OCULTO }, nota, *(if (cfg.visor == Exigencia.OCULTO) emptyList() else visores.flatMap { (t, x) ->
+            listOf(texto(pide(rotulo(t), cfg.visor) + (if (visores.size == 1) "" else ": " + c.ordenes.filter { it.transporte == t }.joinToString { sinCeros(it.numero) }), 14f, SUAVE), x) }).toTypedArray(),
+            transp.takeIf { exTransp != Exigencia.OCULTO }, sello.takeIf { cfg.sello != Exigencia.OCULTO })) {
             val m = motivo.text.toString().trim()
             val err = Cierre.revisar("Placa o contenedor", placa.text.toString(), cfg.placa, true)
                 ?: Cierre.revisar("Chofer", cond.text.toString(), cfg.chofer, false)
-                ?: Cierre.revisar("Número de visor", visor.text.toString(), cfg.visor, true)
-                ?: Cierre.revisar("Número de transporte", transp.text.toString(), cfg.transporte, true)
+                ?: visores.firstNotNullOfOrNull { (t, x) -> Cierre.revisar(rotulo(t), x.text.toString(), cfg.visor, true) }
+                ?: (if (Cierre.visorRepetido(yaVisor.values + visores.values.map { it.text.toString() })) "El mismo número de visor está puesto dos veces." else null)
+                ?: Cierre.revisar("Número de transporte", transp.text.toString(), exTransp, true)
                 ?: Cierre.revisar("Número de sello", sello.text.toString(), cfg.sello, true)
             if (!ok && m.length < 5) { avisar("Escribe el motivo de la diferencia."); false }
             else if (err != null) { avisar(err); false }
             else {
-                datos.cerrar(id, if (ok) "completa" else "incompleta", Salida(placa.text.toString(), cond.text.toString(), sello.text.toString(), visor.text.toString(), transp.text.toString()), m, reconfirmada)
+                datos.cerrar(id, if (ok) "completa" else "incompleta", Salida(placa.text.toString(), cond.text.toString(), sello.text.toString(), yaVisor + visores.mapValues { it.value.text.toString() }, transp.text.toString()), m, reconfirmada)
                 cerrada = true
                 AlertDialog.Builder(this).setTitle("Verificación cerrada").setMessage("¿Imprimir el informe ahora?").setCancelable(false)
                     .setNegativeButton("No") { _, _ -> finish() }.setPositiveButton("Imprimir") { _, _ -> imprimirInforme(id) { finish() } }.show()
@@ -522,10 +572,15 @@ class ConteoActivity : Pantalla() {
         }.also { d ->
             // El papel del visor se escanea; el código va al visor, salvo que el cursor esté en transporte o sello.
             alEscanear = { t ->
-                val x = listOf(transp, sello).firstOrNull { it.hasFocus() } ?: visor.takeIf { cfg.visor != Exigencia.OCULTO }
+                val x = listOf(transp, sello).firstOrNull { it.hasFocus() } ?:
+                    if (cfg.visor == Exigencia.OCULTO || visores.isEmpty()) null else visores.values.firstOrNull { it.hasFocus() } ?: visores.values.firstOrNull { it.text.isEmpty() } ?: visores.values.last()
                 if (x == null) son.error()
                 else if (c.conocido(t.trim().uppercase())) { son.error(); avisar("Ese código es de un bulto o de la orden, no es el número que se pide.") }
-                else { son.ok(); x.setText(sinCeros(t.trim())) }
+                else {
+                    son.ok(); x.setText(sinCeros(t.trim()))
+                    // Pasa solo al siguiente visor que falte.
+                    if (x in visores.values) visores.values.firstOrNull { it.text.isEmpty() }?.requestFocus()
+                }
             }
             d.setOnDismissListener { alEscanear = ::escaneado }
         }
@@ -565,7 +620,7 @@ class HistorialActivity : Pantalla() {
             if (v.sello.isNotEmpty()) appendLine("Sello: ${v.sello}")
             if (v.motivo.isNotEmpty()) appendLine("Motivo: ${v.motivo}")
             if (!v.reconfirmada) appendLine("Se cerró sin reconfirmar con el WMS.")
-            c.ordenes.forEach { appendLine("\nOrden ${it.numero}, ${it.cliente}${if (it.clienteManual) " (escrito a mano)" else ""}: ${c.contadosDe(it)}/${it.meta}") }
+            c.ordenes.forEach { appendLine("\nOrden ${it.numero}, ${it.cliente}${if (it.clienteManual) " (escrito a mano)" else ""}: ${c.contadosDe(it)}/${it.meta}" + (if (it.transporte.isEmpty()) "" else "\nTransporte ${it.transporte}") + (if (it.numCliente.isEmpty()) "" else "\nCliente ${it.numCliente}, destinatario ${it.numDestino}") + if (it.visor.isEmpty()) "" else ", visor ${it.visor}") }
             if (c.faltan.isNotEmpty()) appendLine("\nFaltan:\n" + c.faltan.joinToString("\n"))
             if (c.sobrantes.isNotEmpty()) appendLine("\nYa no figuran cargados en la orden:\n" + c.sobrantes.joinToString("\n"))
             if (aj.isNotEmpty()) appendLine("\nCódigos rechazados:\n" + aj.joinToString("\n") { it.first + if (c.estadoNoCargado(it.first) != null) " (no estaba cargado en el WMS)" else "" })
@@ -610,7 +665,7 @@ class HistorialActivity : Pantalla() {
         val m = campo("Motivo")
         formulario("Anular verificación ${v.id}", "Anular", listOf(m)) {
             if (m.text.trim().length < 5) { avisar("Escribe el motivo."); false }
-            else { datos.cerrar(v.id, "anulada", Salida("", "", "", "", ""), m.text.toString(), true); refrescar(); true }
+            else { datos.cerrar(v.id, "anulada", Salida("", "", "", emptyMap(), ""), m.text.toString(), true); refrescar(); true }
         }
     }
 }

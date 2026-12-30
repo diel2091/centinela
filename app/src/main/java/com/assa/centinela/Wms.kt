@@ -18,7 +18,8 @@ class Caido(m: String) : ErrorWms(m)
 
 /** campo: el campo del WMS de donde salió el nombre; vacío si no trae nombre y no se puede buscar por él. */
 class Cabecera(val numero: String, val id: String, val cliente: String, val campo: String = "",
-               val pais: String = "", val fecha: String = "", val bodega: String = "", val pedida: String = "")
+               val pais: String = "", val fecha: String = "", val bodega: String = "", val pedida: String = "",
+               val destinatario: String = "", val transporte: String = "", val numCliente: String = "", val numDestino: String = "")
 
 interface Fuente {
     fun orden(numero: String): Cabecera
@@ -27,16 +28,20 @@ interface Fuente {
     /** Orden -> (LPN -> estatus) de un transporte (load). */
     fun carga(numero: String): Map<String, Map<String, String>>
     /**
-     * Las demás órdenes con el mismo NOMBRE de cliente que tienen LPN cargados o enviados, de cualquier país y bodega:
-     * enviadas desde una fecha, o todavía sin enviar y creadas desde otra (AAAA-MM-DD).
+     * Las demás órdenes del mismo transporte (visor) y las del mismo NOMBRE de cliente, de cualquier país y bodega:
+     * enviadas desde una fecha, o todavía sin enviar y creadas desde otra (AAAA-MM-DD). Incluye las que no tienen
+     * nada cargado, para poder decir por qué no se pueden escoger.
      */
     fun delCliente(c: Cabecera, enviadas: String, creadas: String): List<Orden>
+    /** Órdenes de un número de transporte; vacío si no hay. */
+    fun delTransporte(numero: String): List<Orden>
 }
 
 private fun armar(h: Cabecera, carga: String?, todos: Map<String, String>): Orden {
     val si = todos.filterValues(Estatus::permite)
     return Orden(h.numero, h.id, h.cliente, carga, si.keys.toSet(), false, todos.filterValues { !Estatus.permite(it) },
-        pais = h.pais, fecha = h.fecha, bodega = h.bodega, estado = if (si.isEmpty()) "" else if (si.values.all(Estatus::enviado)) "Enviado" else "Cargado")
+        pais = h.pais, fecha = h.fecha, bodega = h.bodega, estado = if (si.isEmpty()) "" else if (si.values.all(Estatus::enviado)) "Enviado" else "Cargado",
+        destinatario = h.destinatario, transporte = h.transporte, numCliente = h.numCliente, numDestino = h.numDestino)
 }
 
 /** Tal como se leyó y, si no aparece, sin los ceros a la izquierda. */
@@ -48,7 +53,10 @@ fun Fuente.ordenFlexible(codigo: String) = (formas(codigo) + listOf(codigo).filt
 /** Busca primero como orden y, si no existe, como transporte. */
 fun Fuente.abrir(codigo: String): List<Orden> {
     val o = ordenFlexible(codigo)
-    val l = if (o != null) listOf(armar(o, null, lpns(o.id))) else {
+    val visor = if (o != null) emptyList() else
+        (formas(codigo) + listOf(codigo).filter { c -> c.all { it.isDigit() } }.map { it.padStart(10, '0') }).distinct().firstNotNullOfOrNull { t -> delTransporte(t).ifEmpty { null } }.orEmpty()
+            .map { it.copy(visor = sinCeros(codigo)) } // abrieron con el código del visor: ya no hay que pedirlo al cerrar
+    val l = if (o != null) listOf(armar(o, null, lpns(o.id))) else if (visor.isNotEmpty()) visor.filter { it.lpns.isNotEmpty() }.ifEmpty { visor } else {
         val (num, m) = formas(codigo).firstNotNullOfOrNull { c -> try { c to carga(c) } catch (e: NoExiste) { null } }
             ?: throw NoExiste("No existe la orden ni el transporte $codigo.")
         m.toSortedMap().map { (n, lp) -> armar(orden(n), num, lp) }
@@ -113,6 +121,11 @@ class Wms(
     private val base = direccion(url) + "/wms/lgfapi/v10/entity/"
 
     companion object {
+        /** Campo donde este WMS guarda el número de transporte que sale en el visor. */
+        const val TRANSPORTE = "cust_field_1"
+        /** Vistos en order_hdr: ref_nbr (0070...) se repite en todo el cliente y cust_nbr (0080...) cambia con el destinatario. */
+        const val NUM_CLIENTE = "ref_nbr"
+        const val NUM_DESTINO = "cust_nbr"
         /** entidad, filtro por id de orden, campo del LPN, campo del estado */
         val CONSULTAS = mapOf(
             "contenedor" to listOf("container", "cntr_inv__to_from_inv__order_dtl_id__order_id",
@@ -200,30 +213,38 @@ class Wms(
         if (r.size > 1) throw ErrorWms("Hay ${r.size} órdenes con el número $numero. IT debe fijar almacén y empresa en Ajustes.")
         val o = r[0]; val (nombre, campo) = cliente(o)
         return Cabecera(numero, o.txt("id"), nombre, campo, o.txt("cust_country"), o.txt("ord_date"),
-            o.optJSONObject("facility_id")?.txt("key").orEmpty(), o.txt("req_ship_date"))
+            o.optJSONObject("facility_id")?.txt("key").orEmpty(), o.txt("req_ship_date"), o.txt("shipto_name"), o.txt(TRANSPORTE), o.txt(NUM_CLIENTE), o.txt(NUM_DESTINO))
     }
 
     override fun delCliente(c: Cabecera, enviadas: String, creadas: String): List<Orden> {
-        if (c.campo.isEmpty()) return emptyList()
+        val visor = if (c.transporte.isEmpty()) emptyList() else todo("order_hdr", filtros(TRANSPORTE to c.transporte) + ("values_list" to campos(c.campo)))
         fun igual(t: String) = t.trim().replace(Regex("\\s+"), " ").uppercase()
         fun pedir(vararg f: Pair<String, String>): List<JSONObject> {
-            val p = linkedMapOf(*f)
-            if (empresa.isNotEmpty()) p["company_id__code"] = empresa
-            p["values_list"] = "id:wms,order_nbr:orden,cust_country:pais,ord_date:fecha,req_ship_date:pedida,facility_id__code:bodega,${c.campo}:nombre"
-            p["ordering"] = "-create_ts"
+            if (c.campo.isEmpty()) return emptyList()
+            val p = filtros(*f) + ("values_list" to campos(c.campo))
             return try { todo("order_hdr", mapOf(c.campo to c.cliente) + p) } catch (e: Caido) { throw e } catch (e: ErrorWms) {
                 todo("order_hdr", p) // si no deja buscar por nombre: solo por fecha, y el nombre se filtra aquí
             }.filter { igual(it.txt("nombre")) == igual(c.cliente) }
         }
-        val l = (pedir("order_shipped_ts__gte" to "${enviadas}T00:00:00") +
+        val l = (visor + pedir("order_shipped_ts__gte" to "${enviadas}T00:00:00") +
             pedir("order_shipped_ts__isnull" to "true", "create_ts__gte" to "${creadas}T00:00:00"))
             .distinctBy { it.txt("wms") }.filter { it.txt("wms") != c.id && it.txt("orden").isNotEmpty() }.take(300)
         val lp = lpnsDe(l.map { it.txt("wms") })
-        // Primero las que piden salir el mismo día que la escaneada; después las más nuevas.
-        return l.sortedWith(compareByDescending<JSONObject> { it.txt("pedida") == c.pedida }.thenByDescending { it.txt("fecha") }.thenBy { it.txt("orden") })
-            .map { armar(Cabecera(it.txt("orden").uppercase(), it.txt("wms"), it.txt("nombre"), c.campo, it.txt("pais"), it.txt("fecha"), it.txt("bodega")), null, lp[it.txt("wms")].orEmpty()) }
-            .filter { it.lpns.isNotEmpty() }
+        // Primero las del mismo visor, después las que piden salir el mismo día y luego las más nuevas.
+        return l.sortedWith(compareByDescending<JSONObject> { c.transporte.isNotEmpty() && it.txt("transporte") == c.transporte }.thenByDescending { it.txt("pedida") == c.pedida }.thenByDescending { it.txt("fecha") }.thenBy { it.txt("orden") })
+            .map { armar(cabecera(it), null, lp[it.txt("wms")].orEmpty()) }
     }
+
+    override fun delTransporte(numero: String): List<Orden> {
+        val l = todo("order_hdr", filtros(TRANSPORTE to numero) + ("values_list" to campos("cust_name"))).filter { it.txt("orden").isNotEmpty() }.take(100)
+        val lp = lpnsDe(l.map { it.txt("wms") })
+        return l.map { armar(cabecera(it), null, lp[it.txt("wms")].orEmpty()) }
+    }
+
+    /** Sin filtro de bodega a propósito: un visor puede llevar órdenes de PA1 a PA4. */
+    private fun filtros(vararg f: Pair<String, String>) = linkedMapOf(*f).apply { if (empresa.isNotEmpty()) put("company_id__code", empresa); put("ordering", "-create_ts") }
+    private fun campos(nombre: String) = "id:wms,order_nbr:orden,cust_country:pais,ord_date:fecha,req_ship_date:pedida,facility_id__code:bodega,shipto_name:destinatario,$TRANSPORTE:transporte,$NUM_CLIENTE:num_cliente,$NUM_DESTINO:num_destino,${nombre.ifEmpty { "cust_name" }}:nombre"
+    private fun cabecera(x: JSONObject) = Cabecera(x.txt("orden").uppercase(), x.txt("wms"), x.txt("nombre"), "", x.txt("pais"), x.txt("fecha"), x.txt("bodega"), x.txt("pedida"), x.txt("destinatario"), x.txt("transporte"), x.txt("num_cliente"), x.txt("num_destino"))
 
     /** LPN y estatus de varias órdenes en pocas consultas. */
     private fun lpnsDe(ids: List<String>): Map<String, Map<String, String>> {
@@ -260,14 +281,17 @@ class Wms(
 /** Datos inventados para practicar sin tocar el WMS. */
 class Practica : Fuente {
     private val datos = mapOf("0005" to Triple("Multibrands", 10, 1), "0006" to Triple("Multibrands", 6, 11),
-        "0011" to Triple("Multibrands", 3, 501), "0007" to Triple("Cliente de práctica", 48, 101), "0008" to Triple("", 5, 201),
+        "0011" to Triple("Multibrands", 3, 501), "0012" to Triple("Multibrands", 2, 411), "0007" to Triple("Cliente de práctica", 48, 101), "0008" to Triple("", 5, 201),
         "0009" to Triple("Cliente a medio cargar", 6, 301), "0010" to Triple("Cliente sin cargar", 4, 401))
 
     override fun orden(numero: String) = if (sinCeros(numero) == "99") throw Caido("El WMS no responde (práctica).") else datos.entries.firstOrNull { sinCeros(it.key) == sinCeros(numero) }?.let { cab(it.key) }
         ?: throw NoExiste("No existe la orden $numero.")
     override fun delCliente(c: Cabecera, enviadas: String, creadas: String) = datos.keys
-        .filter { it != c.id && c.cliente.isNotEmpty() && datos.getValue(it).first == c.cliente }.map { armar(cab(it), null, lpns(it)) }.filter { it.lpns.isNotEmpty() }
-    private fun cab(n: String) = Cabecera(n, n, datos.getValue(n).first, "nombre", mapOf("0005" to "Costa Rica", "0006" to "Nicaragua", "0011" to "Costa Rica")[n].orEmpty(), "2026-12-21", if (n == "0011") "PA2" else "PA1")
+        .filter { it != c.id && c.cliente.isNotEmpty() && datos.getValue(it).first == c.cliente }.map { armar(cab(it), null, lpns(it)) }.sortedByDescending { it.transporte == c.transporte }
+    override fun delTransporte(numero: String) = datos.keys.map { armar(cab(it), null, lpns(it)) }.filter { it.transporte.isNotEmpty() && it.transporte == numero }
+    private fun cab(n: String) = Cabecera(n, n, datos.getValue(n).first, "nombre", mapOf("0005" to "Costa Rica", "0006" to "Nicaragua", "0011" to "Costa Rica")[n].orEmpty(), "2026-12-21", if (n == "0011") "PA2" else "PA1",
+        transporte = mapOf("0005" to "0000000500", "0011" to "0000000500", "0006" to "0000000600", "0012" to "0000000600")[n].orEmpty(),
+        numCliente = if (datos.getValue(n).first == "Multibrands") "0070000001" else "", numDestino = mapOf("0005" to "0080000001", "0011" to "0080000001", "0006" to "0080000002", "0012" to "0080000002")[n].orEmpty())
     override fun lpns(id: String) = datos.getValue(id).let { (_, n, ini) ->
         (ini until ini + n).map { "LPN" + it.toString().padStart(6, '0') to (if (it in 305..399 || it in 401..499) "Packed" else "Loaded") }.toMap() }
     override fun carga(numero: String) = if (numero == "T100") listOf("0005", "0006").associateWith { lpns(it) }

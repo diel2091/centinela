@@ -102,7 +102,7 @@ class Config(ctx: Context) {
 enum class Contingencia(val texto: String) { SI("Sí, cualquier agente"), ADMIN("Sí, con contraseña de administrador"), NO("No") }
 
 /** Datos que se escriben al cerrar. */
-class Salida(val placa: String, val chofer: String, val sello: String, val visor: String, val transporte: String)
+class Salida(val placa: String, val chofer: String, val sello: String, /** transporte -> visor */ val visores: Map<String, String>, val transporte: String)
 
 class Usuario(val id: Long, val usuario: String, val nombre: String, val rol: String, val activo: Boolean, val cambiar: Boolean) {
     val nivel get() = ROLES.indexOf(rol)
@@ -130,7 +130,7 @@ class Verif(val id: Long, val estado: String, val creada: String, val cerrada: S
         "anulada" to "Anulada", "eliminada" to "Eliminada")[estado].orEmpty()
 }
 
-class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela.db", null, 7) {
+class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela.db", null, 10) {
     companion object {
         @Volatile private var i: Datos? = null
         fun de(ctx: Context) = i ?: synchronized(this) { i ?: Datos(ctx.applicationContext).also { i = it } }
@@ -139,6 +139,9 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true); db.enableWriteAheadLogging() }
     override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) {
         if (a < 2) db.execSQL("ALTER TABLE orden ADD COLUMN cliente_manual INTEGER NOT NULL DEFAULT 0")
+        if (a < 10) listOf("num_cliente", "num_destino").forEach { db.execSQL("ALTER TABLE orden ADD COLUMN $it TEXT NOT NULL DEFAULT ''") }
+        if (a < 9) db.execSQL("ALTER TABLE orden ADD COLUMN visor TEXT NOT NULL DEFAULT ''")
+        if (a < 8) listOf("destinatario", "transporte").forEach { db.execSQL("ALTER TABLE orden ADD COLUMN $it TEXT NOT NULL DEFAULT ''") }
         if (a < 7) db.execSQL("ALTER TABLE orden ADD COLUMN pais TEXT NOT NULL DEFAULT ''")
         if (a < 6) {
             listOf("visor", "transporte").forEach { db.execSQL("ALTER TABLE verif ADD COLUMN $it TEXT") }
@@ -153,7 +156,7 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
         listOf(
             "CREATE TABLE usuario(id INTEGER PRIMARY KEY, usuario TEXT NOT NULL UNIQUE COLLATE NOCASE, nombre TEXT NOT NULL, rol TEXT NOT NULL, clave TEXT NOT NULL, activo INTEGER NOT NULL DEFAULT 1, cambiar INTEGER NOT NULL DEFAULT 1, fallos INTEGER NOT NULL DEFAULT 0, bloqueado INTEGER NOT NULL DEFAULT 0)",
             "CREATE TABLE verif(id INTEGER PRIMARY KEY AUTOINCREMENT, estado TEXT NOT NULL DEFAULT 'abierta', practica INTEGER NOT NULL, agente TEXT NOT NULL, creada TEXT NOT NULL, cerrada TEXT, cerro TEXT, placa TEXT, conductor TEXT, sello TEXT, visor TEXT, transporte TEXT, eliminada TEXT, elimino TEXT, motivo_elim TEXT, motivo TEXT, reconfirmada INTEGER NOT NULL DEFAULT 1, enviada INTEGER NOT NULL DEFAULT 0)",
-            "CREATE TABLE orden(id INTEGER PRIMARY KEY, verif INTEGER NOT NULL REFERENCES verif(id), numero TEXT NOT NULL, wms TEXT NOT NULL, cliente TEXT NOT NULL, carga TEXT, cliente_manual INTEGER NOT NULL DEFAULT 0, sin_wms INTEGER NOT NULL DEFAULT 0, declarados INTEGER NOT NULL DEFAULT 0, conciliacion TEXT NOT NULL DEFAULT '', pais TEXT NOT NULL DEFAULT '', UNIQUE(verif,numero))",
+            "CREATE TABLE orden(id INTEGER PRIMARY KEY, verif INTEGER NOT NULL REFERENCES verif(id), numero TEXT NOT NULL, wms TEXT NOT NULL, cliente TEXT NOT NULL, carga TEXT, cliente_manual INTEGER NOT NULL DEFAULT 0, sin_wms INTEGER NOT NULL DEFAULT 0, declarados INTEGER NOT NULL DEFAULT 0, conciliacion TEXT NOT NULL DEFAULT '', pais TEXT NOT NULL DEFAULT '', destinatario TEXT NOT NULL DEFAULT '', transporte TEXT NOT NULL DEFAULT '', visor TEXT NOT NULL DEFAULT '', num_cliente TEXT NOT NULL DEFAULT '', num_destino TEXT NOT NULL DEFAULT '', UNIQUE(verif,numero))",
             "CREATE TABLE bulto(orden INTEGER NOT NULL REFERENCES orden(id), lpn TEXT NOT NULL, permitido INTEGER NOT NULL DEFAULT 1, estatus TEXT NOT NULL DEFAULT '', PRIMARY KEY(orden,lpn))",
             "CREATE TABLE lectura(id INTEGER PRIMARY KEY AUTOINCREMENT, verif INTEGER NOT NULL REFERENCES verif(id), lpn TEXT NOT NULL, usuario TEXT NOT NULL, fecha TEXT NOT NULL, manual INTEGER NOT NULL, UNIQUE(verif,lpn))",
             "CREATE TABLE ajeno(id INTEGER PRIMARY KEY, verif INTEGER NOT NULL REFERENCES verif(id), codigo TEXT NOT NULL, usuario TEXT NOT NULL, fecha TEXT NOT NULL)",
@@ -293,14 +296,15 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
             .groupBy({ it.first }, { it.second })
         return Conteo(filas("SELECT * FROM orden WHERE verif=? ORDER BY id", v) {
             Orden(it.s("numero"), it.s("wms"), it.s("cliente"), it.s("carga").ifEmpty { null }, lp[it.n("id").toLong()].orEmpty().toSet(), it.n("cliente_manual") == 1, no[it.n("id").toLong()].orEmpty().toMap(),
-                it.n("sin_wms") == 1, it.n("declarados"), it.s("conciliacion"), it.s("pais")) },
+                it.n("sin_wms") == 1, it.n("declarados"), it.s("conciliacion"), it.s("pais"), destinatario = it.s("destinatario"), transporte = it.s("transporte"), visor = it.s("visor"),
+                numCliente = it.s("num_cliente"), numDestino = it.s("num_destino")) },
             filas("SELECT * FROM lectura WHERE verif=? ORDER BY id", v) { Lectura(it.s("lpn"), it.s("usuario"), it.s("fecha"), it.n("manual") == 1) })
     }
 
     fun agregarOrdenes(verif: Long?, nuevas: List<Orden>, practica: Boolean): Long = tx { db ->
         val v = verif ?: db.insertOrThrow("verif", null, valores("practica" to practica, "agente" to Sesion.u!!.nombre, "creada" to fecha()))
         nuevas.forEach { o ->
-            val id = db.insertOrThrow("orden", null, valores("verif" to v, "numero" to o.numero, "wms" to o.wmsId, "cliente" to o.cliente, "carga" to o.carga, "cliente_manual" to o.clienteManual, "sin_wms" to o.sinWms, "declarados" to o.declarados, "pais" to o.pais))
+            val id = db.insertOrThrow("orden", null, valores("verif" to v, "numero" to o.numero, "wms" to o.wmsId, "cliente" to o.cliente, "carga" to o.carga, "cliente_manual" to o.clienteManual, "sin_wms" to o.sinWms, "declarados" to o.declarados, "pais" to o.pais, "destinatario" to o.destinatario, "transporte" to o.transporte, "num_cliente" to o.numCliente, "num_destino" to o.numDestino, "visor" to o.visor))
             guardarBultos(db, id, o)
             auditar(if (o.sinWms) "orden agregada SIN WMS" else "orden agregada", "Verificación $v, orden ${o.numero}, ${o.meta} bultos" + (if (o.noCargados.isEmpty()) "" else ", sin cargar en WMS: ${Estatus.resumen(o.noCargados.values)}") + if (o.clienteManual) ", cliente escrito a mano: ${o.cliente}" else "")
         }
@@ -311,6 +315,9 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
         o.lpns.forEach { db.insertOrThrow("bulto", null, valores("orden" to id, "lpn" to it)) }
         o.noCargados.forEach { (l, e) -> db.insertOrThrow("bulto", null, valores("orden" to id, "lpn" to l, "permitido" to false, "estatus" to e)) }
     }
+
+    /** Placas usadas antes, la más reciente primero, con su último chofer. */
+    fun placas(practica: Boolean) = filas("SELECT placa,conductor,MAX(cerrada) FROM verif WHERE placa<>'' AND estado IN('completa','incompleta') AND practica=${if (practica) 1 else 0} GROUP BY placa ORDER BY 3 DESC LIMIT 300") { it.getString(0) to it.getString(1).orEmpty() }
 
     fun corregirCliente(v: Long, numero: String, cliente: String) = tx {
         it.update("orden", valores("cliente" to cliente), "verif=? AND numero=? AND cliente_manual=1", arrayOf("$v", numero))
@@ -335,7 +342,7 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
     fun guardarLpns(v: Long, viejas: List<Orden>, nuevas: List<Orden>) = tx { db ->
         viejas.zip(nuevas).forEach { (a, o) ->
             val id = filas("SELECT id FROM orden WHERE verif=? AND numero=?", v, a.numero) { it.getLong(0) }.first()
-            if (a.sinWms) db.update("orden", valores("numero" to o.numero, "wms" to o.wmsId, "cliente" to o.cliente, "cliente_manual" to o.clienteManual, "pais" to o.pais, "sin_wms" to 0, "declarados" to 0), "id=?", arrayOf("$id"))
+            if (a.sinWms) db.update("orden", valores("numero" to o.numero, "wms" to o.wmsId, "cliente" to o.cliente, "cliente_manual" to o.clienteManual, "pais" to o.pais, "destinatario" to o.destinatario, "transporte" to o.transporte, "num_cliente" to o.numCliente, "num_destino" to o.numDestino, "sin_wms" to 0, "declarados" to 0), "id=?", arrayOf("$id"))
             db.delete("bulto", "orden=?", arrayOf("$id"))
             guardarBultos(db, id, o)
         }
@@ -354,8 +361,9 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
 
     fun cerrar(v: Long, estado: String, s: Salida, motivo: String, reconfirmada: Boolean) = tx {
         it.update("verif", valores("estado" to estado, "cerrada" to fecha(), "cerro" to Sesion.u!!.nombre, "placa" to Cierre.codigo(s.placa).take(20), "sello" to Cierre.codigo(s.sello).take(20),
-            "visor" to Cierre.codigo(s.visor).take(20), "transporte" to Cierre.codigo(s.transporte).take(20),
+            "visor" to s.visores.values.map { Cierre.codigo(it).take(20) }.filter { it.isNotEmpty() }.joinToString(", "), "transporte" to Cierre.codigo(s.transporte).take(20),
             "conductor" to s.chofer.trim().take(80), "motivo" to motivo.trim().take(300), "reconfirmada" to reconfirmada), "id=? AND estado='abierta'", arrayOf("$v"))
+        s.visores.forEach { (t, n) -> it.update("orden", valores("visor" to Cierre.codigo(n).take(20)), "verif=? AND transporte=?", arrayOf("$v", t)) }
         auditar("verificación $estado", "Verificación $v" + if (reconfirmada) "" else ", sin reconfirmar con el WMS")
     }
 
@@ -367,6 +375,9 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
         n == 1
     }
 
+    /** El visor general solo vale para verificaciones viejas; si no, a una orden sin visor le saldría el de otra. */
+    private fun visorDe(v: Verif, c: Conteo, o: Orden) = if (c.ordenes.any { it.visor.isNotEmpty() }) o.visor else v.visor
+
     /** Un informe por entrega, solo con los LPN de esa entrega. */
     fun informes(v: Verif, pdt: String): List<DatosInforme> {
         val c = conteo(v.id)
@@ -377,7 +388,7 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
                 leidos.map { it.usuario }.distinct().joinToString().ifEmpty { v.agente }, v.cerro, v.placa, v.conductor, v.sello, v.motivo,
                 leidos, (o.lpns - leidos.map { it.lpn }.toSet()).sorted(), pdt, v.id, v.practica,
                 if (v.estado == "eliminada") "Autorizó ${v.elimino}, ${fechaVista(v.eliminada)}. Motivo: ${v.motivoElim}" else "",
-                v.visor, v.transporte, o.sinWms, o.conciliacion)
+                visorDe(v, c, o), o.transporte.ifEmpty { v.transporte }, o.sinWms, o.conciliacion, o.cliente, o.numCliente, o.numDestino)
         }
     }
 
@@ -385,13 +396,14 @@ class Datos private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "centinela
         val c = conteo(v.id)
         val leidas = c.lecturas.associateBy { it.lpn }
         val filas = ArrayList<List<Any?>>()
-        filas += listOf("PDT", "Verificacion", "Estado", "Cliente", "Orden", "Carga WMS", "LPN", "Resultado", "Fecha y hora de escaneo", "Agente", "LPN digitado", "Placa o contenedor", "Chofer", "Sello", "Motivo", "Fecha y hora de salida", "Cerro", "Reconfirmada WMS", "Cliente escrito a mano", "Eliminada por", "Fecha de eliminacion", "Motivo de eliminacion", "Numero de visor", "Numero de transporte", "Contado sin WMS", "Comparacion con WMS")
+        filas += listOf("PDT", "Verificacion", "Estado", "Cliente", "Orden", "Carga WMS", "LPN", "Resultado", "Fecha y hora de escaneo", "Agente", "LPN digitado", "Placa o contenedor", "Chofer", "Sello", "Motivo", "Fecha y hora de salida", "Cerro", "Reconfirmada WMS", "Cliente escrito a mano", "Eliminada por", "Fecha de eliminacion", "Motivo de eliminacion", "Numero de visor", "Numero de transporte", "Contado sin WMS", "Comparacion con WMS", "Numero de cliente", "Numero de destinatario")
         fun fila(cl: String, o: String, t: String?, lpn: String, r: String, h: String?, a: String?, d: String, cm: Boolean = false, sw: Orden? = null) {
-            filas += listOf(pdt, v.id, v.estadoTexto, cl, o, t, lpn, r, h, a, d, v.placa, v.conductor, v.sello, v.motivo, v.cerrada, v.cerro, if (v.reconfirmada) "Si" else "No", if (cm) "Si" else "", v.elimino, v.eliminada, v.motivoElim, v.visor, v.transporte, if (sw != null) "Si" else "", sw?.conciliacion)
+            filas += listOf(pdt, v.id, v.estadoTexto, cl, o, t, lpn, r, h, a, d, v.placa, v.conductor, v.sello, v.motivo, v.cerrada, v.cerro, if (v.reconfirmada) "Si" else "No", if (cm) "Si" else "", v.elimino, v.eliminada, v.motivoElim, c.ordenes.firstOrNull { it.numero == o }?.let { visorDe(v, c, it) } ?: v.visor, c.ordenes.firstOrNull { it.numero == o }?.transporte.orEmpty().ifEmpty { v.transporte }, if (sw != null) "Si" else "", sw?.conciliacion,
+                c.ordenes.firstOrNull { it.numero == o }?.numCliente, c.ordenes.firstOrNull { it.numero == o }?.numDestino)
         }
         c.ordenes.forEach { o -> o.lpns.sorted().forEach { l ->
             val x = leidas[l]
-            fila(o.destino, o.numero, o.carga, l, if (x != null) "Contado" else "Falta", x?.fecha, x?.usuario, if (x?.manual == true) "Si" else "", o.clienteManual, o.takeIf { it.sinWms })
+            fila(if (o.destinatario.isEmpty()) o.destino else "${o.cliente} / ${o.destino}", o.numero, o.carga, l, if (x != null) "Contado" else "Falta", x?.fecha, x?.usuario, if (x?.manual == true) "Si" else "", o.clienteManual, o.takeIf { it.sinWms })
         } }
         c.ordenes.filter { it.sinWms && it.lpns.size < it.declarados }.forEach { o -> fila(o.cliente, o.numero, "", "", "Faltan ${o.declarados - o.lpns.size}, LPN desconocidos", null, null, "", true, o) }
         c.ordenes.forEach { o -> o.noCargados.forEach { (l, e) -> fila(o.cliente, o.numero, o.carga, l, "Sin cargar en WMS (${Estatus.nombre(e)})", null, null, "", o.clienteManual) } }

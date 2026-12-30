@@ -120,7 +120,11 @@ abstract class Pantalla : Activity() {
         background = RippleDrawable(ColorStateList.valueOf(0x330070F2), if (principal) forma(AZUL) else forma(Color.WHITE, 0xFFBCC3CA.toInt()), null)
         setOnClickListener { f() }
     }
-    fun campo(pista: String, valor: String = "", clave: Boolean = false, mayus: Boolean = false) = EditText(this).apply {
+    fun campo(pista: String, valor: String = "", clave: Boolean = false, mayus: Boolean = false) = vestir(EditText(this), pista, valor, clave, mayus)
+    /** Campo que sugiere mientras se escribe. */
+    fun campoSugerido(pista: String, lista: List<String>, mayus: Boolean = false) = (vestir(android.widget.AutoCompleteTextView(this), pista, "", false, mayus) as android.widget.AutoCompleteTextView).apply {
+        threshold = 1; setAdapter(android.widget.ArrayAdapter(this@Pantalla, android.R.layout.simple_dropdown_item_1line, lista)) }
+    private fun vestir(c: EditText, pista: String, valor: String, clave: Boolean, mayus: Boolean) = c.apply {
         hint = pista; setText(valor); textSize = 16f; setSingleLine()
         inputType = InputType.TYPE_CLASS_TEXT or when {
             clave -> InputType.TYPE_TEXT_VARIATION_PASSWORD

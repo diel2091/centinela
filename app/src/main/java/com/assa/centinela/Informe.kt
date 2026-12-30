@@ -7,6 +7,12 @@ enum class Exigencia(val texto: String) {
 }
 
 object Cierre {
+    /** Un camión puede llevar varios visores: se pide uno por cada transporte distinto ("" = órdenes sin transporte). */
+    fun transportes(l: List<Orden>) = l.map { it.transporte }.distinct().sorted()
+    /** Visor ya conocido de cada transporte, porque se escaneó al abrir. */
+    fun visoresConocidos(l: List<Orden>) = l.groupBy { it.transporte }.mapNotNull { (t, g) -> g.firstOrNull { it.visor.isNotEmpty() }?.let { t to it.visor } }.toMap()
+    fun visorRepetido(v: Collection<String>) = v.map(::codigo).filter { it.isNotEmpty() }.let { it.size != it.toSet().size }
+
     /** Placa, contenedor o sello: letras y números. Quita espacios y guiones (CSQU305438-3 -> CSQU3054383). */
     fun codigo(v: String) = v.uppercase().filter { !it.isWhitespace() && it != '-' }
 
@@ -30,7 +36,8 @@ class DatosInforme(
     val placa: String, val chofer: String, val sello: String, val motivo: String,
     val leidos: List<Lectura>, val faltan: List<String>, val pdt: String, val verificacion: Long, val practica: Boolean,
     /** Quién, cuándo y por qué la eliminó un administrador; vacío si sigue vigente. */ val eliminada: String = "",
-    val visor: String = "", val numTransporte: String = "", val sinWms: Boolean = false, val conciliacion: String = ""
+    val visor: String = "", val numTransporte: String = "", val sinWms: Boolean = false, val conciliacion: String = "",
+    val cliente: String = "", val numCliente: String = "", val numDestino: String = ""
 ) {
     val completa get() = leidos.size == total
     val archivo get() = (if (practica) "PRACTICA_" else "") + "Entrega_" + entrega.replace(Regex("[^A-Za-z0-9_-]"), "_") + "_" +
@@ -114,8 +121,10 @@ class Informe(private val d: DatosInforme, private val l: Lienzo, private val pa
             partir(d.conciliacion.ifEmpty { "Pendiente de confirmar con el WMS." }, ANCHO - 2 * M, 11f, false).forEach { espacio(14f); l.texto(it, M, y, 11f, false, TINTA); y += 14 }
             y += 10
         }
+        if (d.cliente.isNotEmpty() && d.destino.substringBefore(",") != d.cliente.substringBefore(",")) par("Cliente" to d.cliente, null)
         par(("Destino" + if (d.destinoManual) " (escrito a mano)" else "") to d.destino, "Cantidad de bultos" to
             if (d.completa) "${d.total}" else "${d.leidos.size} de ${d.total}")
+        if (d.numCliente.isNotEmpty() || d.numDestino.isNotEmpty()) par("Número de cliente" to d.numCliente, "Número de destinatario" to d.numDestino)
         par("Hora de inicio" to fechaVista(d.inicio), "Hora final" to fechaVista(d.fin))
         par("Contado por" to d.contadoPor, "Cerrado por" to d.cerradoPor)
         par("Placa o contenedor" to d.placa, "Chofer" to d.chofer)

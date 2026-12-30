@@ -50,7 +50,7 @@ En curso: *Historial*, tocar la verificación, **Anular**. Ya cerrada: **Opcione
 
 ## Órdenes del mismo camión
 
-Al escanear una orden, la app busca las demás con el mismo **nombre** de cliente (`cust_name`), de cualquier país y bodega, con LPN cargados o enviados en los últimos 10 días (configurable). El agente marca las que se van. Escanear una orden que no está en la lista la agrega.
+Al escanear una orden, la app busca las demás con el mismo **nombre** de cliente (`cust_name`), de cualquier país y bodega, con LPN cargados o enviados en los últimos 10 días (configurable). Las del mismo número de transporte (`cust_field_1`, el del visor) salen primero y ya marcadas. El agente confirma las que se van. También se puede escanear el número de transporte. Escanear una orden que no está en la lista la agrega.
 
 ## Si el WMS no responde
 

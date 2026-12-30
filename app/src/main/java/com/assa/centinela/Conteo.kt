@@ -7,9 +7,13 @@ data class Orden(val numero: String, val wmsId: String, val cliente: String, val
             val noCargados: Map<String, String> = emptyMap(),
             /** Abierta con el WMS caído: lpns son los que se van escaneando y declarados, los bultos que dice el papel. */
             val sinWms: Boolean = false, val declarados: Int = 0, val conciliacion: String = "",
-            val pais: String = "", val fecha: String = "", val bodega: String = "", val estado: String = "") {
+            val pais: String = "", val fecha: String = "", val bodega: String = "", val estado: String = "",
+            /** Destinatario del visor y número de transporte: las órdenes de un mismo visor comparten transporte. */
+            val destinatario: String = "", val transporte: String = "",
+            /** Número de visor (SAP) que se escanea al cerrar; uno por transporte. */ val visor: String = "",
+            /** Números de SAP del cliente y del destinatario. */ val numCliente: String = "", val numDestino: String = "") {
     fun conCliente(c: String) = copy(cliente = c, clienteManual = true)
-    val destino get() = if (pais.isEmpty()) cliente else "$cliente, $pais"
+    val destino get() = destinatario.ifEmpty { cliente } + if (pais.isEmpty()) "" else ", $pais"
     /** "COSTA RICA · 21/12 · Enviado · PA1" */
     val resumen get() = listOf(pais.uppercase(), fechaVista(fecha).take(5), estado, bodega).filter { it.isNotEmpty() }.joinToString(" · ")
     val meta get() = if (sinWms) declarados else lpns.size
