@@ -2,12 +2,17 @@ package com.assa.centinela
 
 /** Reglas del conteo, sin nada de Android para poder probarlas solas. */
 class Orden(val numero: String, val wmsId: String, val cliente: String, val carga: String?, val lpns: Set<String>,
-            /** true si el WMS no traía cliente y lo escribió el agente. */ val clienteManual: Boolean = false) {
-    fun conCliente(c: String) = Orden(numero, wmsId, c, carga, lpns, true)
+            /** true si el WMS no traía cliente y lo escribió el agente. */ val clienteManual: Boolean = false,
+            /** LPN de la orden que el WMS no tiene cargados ni enviados, con su estatus. No se cuentan. */
+            val noCargados: Map<String, String> = emptyMap()) {
+    fun conCliente(c: String) = Orden(numero, wmsId, c, carga, lpns, true, noCargados)
 }
 
 /** Los ceros a la izquierda no son significativos. Un código de puros ceros se deja igual. */
 fun sinCeros(c: String) = c.trimStart('0').ifEmpty { c }
+
+/** El número grande de la etiqueta son los últimos 6 dígitos del LPN: sirve para ubicar la caja a simple vista. */
+fun numeroGrande(lpn: String) = if (lpn.length >= 12 && lpn.all { it.isDigit() }) lpn.takeLast(6) else ""
 
 /** 2026-12-29 14:35:10 -> 29/12/2026 14:35 */
 fun fechaVista(f: String) = Regex("(\\d{4})-(\\d\\d)-(\\d\\d)( \\d\\d:\\d\\d)?.*").matchEntire(f)?.destructured
@@ -19,7 +24,17 @@ fun buscable(t: String) = Regex("(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4})").matchEnt
 
 class Lectura(val lpn: String, val usuario: String, val fecha: String, val manual: Boolean)
 
-enum class Tipo { OK, REPETIDO, AJENO }
+/** Seguridad solo verifica lo que el WMS ya tiene cargado o enviado (en inglés o español, según el usuario del API). */
+object Estatus {
+    private val PERMITIDOS = setOf("loaded", "shipped", "cargado", "cargada", "enviado", "enviada")
+    fun permite(e: String) = e.trim().lowercase() in PERMITIDOS
+    fun nombre(e: String) = e.ifBlank { "sin estatus" }
+    /** "10 en Packed, 2 en Picked" */
+    fun resumen(m: Collection<String>) = m.groupingBy(::nombre).eachCount().entries.joinToString { "${it.value} en ${it.key}" }
+}
+
+/** NO_CARGADO: es de la orden, pero el WMS no lo tiene cargado ni enviado. ES_ORDEN: leyeron el código de arriba de la etiqueta (la orden) en vez del LPN. */
+enum class Tipo { OK, REPETIDO, AJENO, ES_ORDEN, NO_CARGADO }
 
 class Conteo(ordenes: List<Orden>, lecturas: List<Lectura>) {
     var ordenes: List<Orden> = ordenes
@@ -49,17 +64,23 @@ class Conteo(ordenes: List<Orden>, lecturas: List<Lectura>) {
         val lpn = listOf(c, sinAim, sscc).firstOrNull { it in esperados }
             // Sin contar los ceros; si dos LPN solo se distinguen por ceros, no se adivina.
             ?: listOf(c, sinAim, sscc).firstNotNullOfOrNull { cortos[sinCeros(it)]?.singleOrNull() }
-            ?: return Tipo.AJENO to c
+            ?: estadoNoCargado(c)?.let { return Tipo.NO_CARGADO to it.first }
+            ?: return (if (ordenes.any { sinCeros(it.numero) == sinCeros(c) }) Tipo.ES_ORDEN else Tipo.AJENO) to c
         return (if (lpn in leidos) Tipo.REPETIDO else Tipo.OK) to lpn
     }
+
+    /** LPN y estatus si el código es de estas órdenes pero no está cargado. */
+    fun estadoNoCargado(codigo: String): Pair<String, String>? = ordenes.firstNotNullOfOrNull { o ->
+        o.noCargados.entries.firstOrNull { sinCeros(it.key) == sinCeros(codigo) }?.toPair() }
+    val noCargados get() = ordenes.flatMap { it.noCargados.entries }.associate { it.toPair() }
 
     fun agregar(l: Lectura) { leidos[l.lpn] = l }
     fun quitar(lpn: String) { leidos.remove(lpn) }
 
     /** Devuelve true si algún LPN cambió. */
     fun reemplazar(nuevas: List<Orden>): Boolean {
-        val antes = ordenes.associate { it.numero to it.lpns }
-        val cambio = antes != nuevas.associate { it.numero to it.lpns }
+        val antes = ordenes.associate { it.numero to (it.lpns to it.noCargados.keys) }
+        val cambio = antes != nuevas.associate { it.numero to (it.lpns to it.noCargados.keys) }
         ordenes = nuevas
         esperados = unir(nuevas)
         cortos = esperados.groupBy(::sinCeros)

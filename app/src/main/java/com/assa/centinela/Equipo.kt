@@ -123,7 +123,7 @@ class Sonidos private constructor(ctx: Context) {
     fun lista() = tocar(lista, 300)
 }
 
-/** Copia cada verificación cerrada como CSV a la carpeta de red. Lo que no salga queda pendiente. */
+/** Copia el informe PDF de cada entrega y los datos en CSV a la carpeta de red. Lo que no salga queda pendiente. */
 object Red {
     private val candado = Any()
 
@@ -140,9 +140,9 @@ object Red {
         return SmbFile("smb://$ruta/", ctx)
     }
 
-    private fun escribir(dir: SmbFile, nombre: String, texto: String) {
+    private fun escribir(dir: SmbFile, nombre: String, datos: ByteArray) {
         val tmp = SmbFile(dir, "$nombre.tmp")
-        tmp.openOutputStream().use { it.write(texto.toByteArray()) }
+        tmp.openOutputStream().use { it.write(datos) }
         val fin = SmbFile(dir, nombre)
         if (fin.exists()) fin.delete()
         tmp.renameTo(fin)
@@ -163,11 +163,29 @@ object Red {
         if (pend.isEmpty()) return 0
         val d = carpeta(c)
         if (!d.exists()) d.mkdirs()
-        pend.forEach { v ->
-            val pdt = c.pdt.ifEmpty { "PDT" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
-            escribir(d, "CENTINELA_${pdt}_${v.cerrada.filter { it.isDigit() }}_${v.id}.csv", datos.csv(v, c.pdt))
-            datos.marcarEnviada(v.id)
-        }
+        pend.forEach { guardar(d, datos, c, it) }
         pend.size
+    }
+
+    /** Vuelve a mandar una sola, por ejemplo si borraron el archivo. También sirve para ver un informe de práctica. */
+    fun reenviar(datos: Datos, c: Config, v: Verif) = synchronized(candado) {
+        val d = carpeta(c)
+        if (!d.exists()) d.mkdirs()
+        guardar(d, datos, c, v)
+    }
+
+    private fun sub(d: SmbFile, nombre: String) = SmbFile(d, "$nombre/").also { if (!it.exists()) it.mkdirs() }
+
+    /** Informes/2026-12/Entrega_0080190676_....pdf y Datos CSV/CENTINELA_....csv */
+    private fun guardar(d: SmbFile, datos: Datos, c: Config, v: Verif) {
+        if (v.estado != "anulada") {
+            val mes = sub(sub(d, "Informes"), v.cerrada.take(7))
+            datos.informes(v, c.pdt).forEach { escribir(mes, it.archivo, Pdf.crear(it)) }
+        }
+        if (!v.practica) {
+            val pdt = c.pdt.ifEmpty { "PDT" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
+            escribir(sub(d, "Datos CSV"), "CENTINELA_${pdt}_${v.cerrada.filter { it.isDigit() }}_${v.id}.csv", datos.csv(v, c.pdt).toByteArray())
+        }
+        datos.marcarEnviada(v.id)
     }
 }

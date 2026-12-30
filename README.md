@@ -2,7 +2,7 @@
 
 App para PDT Zebra MC3300 que verifica la salida de mercancía: escaneas la orden o el transporte, cuentas los LPN y ves la barra llenarse. **Lee Oracle WMS y nunca le escribe.** No necesita servidor.
 
-Este repositorio no lleva direcciones, usuarios ni contraseñas. Se escriben en la PDT y quedan cifrados ahí.
+Este repositorio no lleva usuarios ni contraseñas, ni la dirección del WMS. Solo trae la IP interna de la impresora por defecto. Se escriben en la PDT y quedan cifrados ahí.
 
 ## Publicar
 
@@ -19,16 +19,22 @@ Este repositorio no lleva direcciones, usuarios ni contraseñas. Se escriben en 
 
 1. Escanea el QR con ASW Instalador, o con Chrome y DataWedge. La MC3300 necesita lector 2D; si es láser 1D, escribe el enlace en Chrome.
 2. Acepta la instalación. Android pide permitir *orígenes desconocidos* la primera vez.
-3. Abre Centinela y crea el administrador de esa PDT. Arranca en **modo práctica** con las órdenes 0005, 0006, 0007, 0008 (sin cliente, para probar cómo se escribe a mano) y el transporte T100. Los LPN van de `LPN000001` a `LPN000016` (0007: del 101 al 148; 0008: del 201 al 205).
+3. Abre Centinela y crea el administrador de esa PDT. Arranca en **modo práctica** con las órdenes 0005, 0006, 0007, 0008 (sin cliente), 0009 (a medio cargar), 0010 (sin cargar, no abre) y el transporte T100. Los LPN van de `LPN000001` a `LPN000016` (0007: del 101 al 148; 0008: del 201 al 205; 0009: del 301 al 306).
 4. *Menú, Ajustes*: escribe los datos del WMS y toca **Guardar y probar con una orden**. Elige la consulta solo si la cantidad y los LPN coinciden con el WMS. Eso activa el modo real.
-5. Configura la carpeta de red. Ahí llega un CSV por cada verificación cerrada; si no hay red, se envía después, al abrir la app.
-6. *Menú, Usuarios*: crea a los agentes.
+5. Configura la carpeta de red. Ahí llega un informe PDF por entrega (`Informes\\2026-12`) y los datos en CSV (`Datos CSV`); si no hay red, se envían después, al abrir la app.
+6. En *Ajustes, Datos que se piden al cerrar* decides si placa o contenedor, chofer y sello son obligatorios, opcionales o no se piden.
+7. En *Ajustes, Impresora de informes* está la IP de la Ricoh (puerto 9100). *Guardar e imprimir prueba* saca una hoja.
+8. *Menú, Usuarios*: crea a los agentes.
 
 DataWedge se configura solo: la app crea el perfil **Centinela** con la regla `SinCerosIzquierda` (quita los ceros a la izquierda). Cada lectura pita, y la app sube el volumen si está por debajo del 70 %.
 
 ## Actualizar sin perder datos
 
 Instala la versión nueva **encima**, con el mismo QR. Se conservan usuarios, ajustes, claves e historial. Se pierden solo si desinstalas la app o borras sus datos. Si la firma cambiara, GitHub no publica la versión.
+
+## Qué bultos se pueden contar
+
+Solo los LPN que el WMS tenga en estatus **Loaded** (cargado) o **Shipped** (enviado). Los demás salen en rojo y no se cuentan.
 
 ## Roles
 

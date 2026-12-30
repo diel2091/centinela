@@ -18,22 +18,32 @@ class Cabecera(val numero: String, val id: String, val cliente: String)
 
 interface Fuente {
     fun orden(numero: String): Cabecera
-    fun lpns(id: String): Set<String>
-    /** Orden -> LPN de un transporte (load). */
-    fun carga(numero: String): Map<String, Set<String>>
+    /** LPN -> estatus */
+    fun lpns(id: String): Map<String, String>
+    /** Orden -> (LPN -> estatus) de un transporte (load). */
+    fun carga(numero: String): Map<String, Map<String, String>>
 }
+
+private fun armar(numero: String, id: String, cliente: String, carga: String?, todos: Map<String, String>, manual: Boolean = false) =
+    Orden(numero, id, cliente, carga, todos.filterValues(Estatus::permite).keys.toSet(), manual, todos.filterValues { !Estatus.permite(it) })
 
 /** Tal como se leyó y, si no aparece, sin los ceros a la izquierda. */
 private fun formas(c: String) = listOf(c, sinCeros(c)).distinct()
-fun Fuente.ordenFlexible(codigo: String) = formas(codigo).firstNotNullOfOrNull { try { orden(it) } catch (e: NoExiste) { null } }
+/** En las etiquetas la orden lleva 10 dígitos (00XXXXXXXX): también se prueba completando esos ceros. */
+fun Fuente.ordenFlexible(codigo: String) = (formas(codigo) + listOf(codigo).filter { c -> c.all { it.isDigit() } }.map { it.padStart(10, '0') })
+    .distinct().firstNotNullOfOrNull { try { orden(it) } catch (e: NoExiste) { null } }
 
 /** Busca primero como orden y, si no existe, como transporte. */
 fun Fuente.abrir(codigo: String): List<Orden> {
     val o = ordenFlexible(codigo)
-    val l = if (o != null) listOf(Orden(o.numero, o.id, o.cliente, null, lpns(o.id))) else {
+    val l = if (o != null) listOf(armar(o.numero, o.id, o.cliente, null, lpns(o.id))) else {
         val (num, m) = formas(codigo).firstNotNullOfOrNull { c -> try { c to carga(c) } catch (e: NoExiste) { null } }
             ?: throw NoExiste("No existe la orden ni el transporte $codigo.")
-        m.toSortedMap().map { (n, lp) -> orden(n).let { Orden(n, it.id, it.cliente, num, lp) } }
+        m.toSortedMap().map { (n, lp) -> orden(n).let { armar(n, it.id, it.cliente, num, lp) } }
+    }
+    l.filter { it.lpns.isEmpty() && it.noCargados.isNotEmpty() }.let { m ->
+        if (m.isNotEmpty()) throw ErrorWms("No se puede verificar: en el WMS no está cargada ni enviada.\n\n" +
+            m.joinToString("\n") { "Orden ${it.numero}: ${Estatus.resumen(it.noCargados.values)}" })
     }
     if (l.any { it.lpns.isEmpty() })
         throw ErrorWms("La orden $codigo existe, pero el WMS todavía no le tiene LPN. Confirma que ya esté empacada.")
@@ -46,7 +56,7 @@ fun Fuente.refrescar(ordenes: List<Orden>): List<Orden> {
         try { carga(it) } catch (e: NoExiste) { emptyMap() }
     }
     return ordenes.map {
-        Orden(it.numero, it.wmsId, it.cliente, it.carga,
+        armar(it.numero, it.wmsId, it.cliente, it.carga,
             if (it.carga != null) cargas[it.carga]?.get(it.numero).orEmpty() else lpns(it.wmsId), it.clienteManual)
     }
 }
@@ -142,7 +152,7 @@ class Wms(
 
     private fun limpiar(filas: List<JSONObject>) = filas
         .filter { !it.txt("estado").lowercase().startsWith("cancel") }
-        .map { it.txt("lpn").uppercase() }.filter { it.isNotEmpty() }.toSortedSet()
+        .filter { it.txt("lpn").isNotEmpty() }.associate { it.txt("lpn").uppercase() to it.txt("estado") }.toSortedMap()
 
     override fun orden(numero: String): Cabecera {
         val p = linkedMapOf("order_nbr" to numero)
@@ -156,13 +166,13 @@ class Wms(
 
     override fun lpns(id: String) = lpns(id, consulta)
 
-    fun lpns(id: String, cual: String): Set<String> {
+    fun lpns(id: String, cual: String): Map<String, String> {
         val (ent, filtro, campo, estado) = CONSULTAS.getValue(cual)
         return limpiar(todo(ent, linkedMapOf(filtro to id, "values_list" to "$campo:lpn,$estado:estado",
             "ordering" to campo, "distinct" to "1")))
     }
 
-    override fun carga(numero: String): Map<String, Set<String>> {
+    override fun carga(numero: String): Map<String, Map<String, String>> {
         val p = linkedMapOf("ob_stop_id__load_id__load_nbr" to numero,
             "values_list" to "container_id__container_nbr:lpn,container_id__status_id__description:estado," +
                 "container_id__cntr_inv__to_from_inv__order_dtl_id__order_id__order_nbr:orden",
@@ -179,12 +189,13 @@ class Wms(
 /** Datos inventados para practicar sin tocar el WMS. */
 class Practica : Fuente {
     private val datos = mapOf("0005" to Triple("Multibrands", 10, 1), "0006" to Triple("Multibrands", 6, 11),
-        "0007" to Triple("Cliente de práctica", 48, 101), "0008" to Triple("", 5, 201))
+        "0007" to Triple("Cliente de práctica", 48, 101), "0008" to Triple("", 5, 201),
+        "0009" to Triple("Cliente a medio cargar", 6, 301), "0010" to Triple("Cliente sin cargar", 4, 401))
 
     override fun orden(numero: String) = datos.entries.firstOrNull { sinCeros(it.key) == sinCeros(numero) }?.let { Cabecera(it.key, it.key, it.value.first) }
         ?: throw NoExiste("No existe la orden $numero.")
     override fun lpns(id: String) = datos.getValue(id).let { (_, n, ini) ->
-        (ini until ini + n).map { "LPN" + it.toString().padStart(6, '0') }.toSet() }
+        (ini until ini + n).map { "LPN" + it.toString().padStart(6, '0') to (if (it in 305..399 || it > 400) "Packed" else "Loaded") }.toMap() }
     override fun carga(numero: String) = if (numero == "T100") listOf("0005", "0006").associateWith { lpns(it) }
-        else throw NoExiste("No existe la orden ni el transporte $numero. Para practicar usa 0005, 0006, 0007, 0008 o T100.")
+        else throw NoExiste("No existe la orden ni el transporte $numero. Para practicar usa 0005, 0006, 0007, 0008, 0009, 0010 o T100.")
 }

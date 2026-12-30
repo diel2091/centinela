@@ -37,7 +37,7 @@ class CentinelaTest {
             urls += URLDecoder.decode(u, "UTF-8")
             val p = if ("page=2" in u) 2 else 1
             when { "order_hdr" in u -> 200 to """{"results":[{"id":7,"cust_name":null,"dest_facility_id":{"id":1,"key":"Multibrands"}}]}"""
-                else -> 200 to """{"page_count":2,"results":[{"lpn":"a$p","estado":"Packed"},{"lpn":"c$p","estado":"Cancelled"}]}""" }
+                else -> 200 to """{"page_count":2,"results":[{"lpn":"a$p","estado":"Shipped"},{"lpn":"c$p","estado":"Cancelled"}]}""" }
         }
         val o = w.abrir("0005").single()
         assertEquals("Multibrands", o.cliente); assertEquals(setOf("A1", "A2"), o.lpns)
@@ -68,7 +68,7 @@ class CentinelaTest {
         assertEquals("", o.cliente)
         val r = Practica().refrescar(listOf(o.conCliente("Tienda Colón"))).single()
         assertEquals("Tienda Colón", r.cliente); assertTrue(r.clienteManual)
-        val w = Wms("https://x/a", "", "", "contenedor") { u -> 200 to if ("order_hdr" in u) """{"results":[{"id":3,"cust_name":null,"dest_facility_id":null}]}""" else """{"results":[{"lpn":"L1"}]}""" }
+        val w = Wms("https://x/a", "", "", "contenedor") { u -> 200 to if ("order_hdr" in u) """{"results":[{"id":3,"cust_name":null,"dest_facility_id":null}]}""" else """{"results":[{"lpn":"L1","estado":"Loaded"}]}""" }
         assertEquals("", w.abrir("5").single().cliente)
         assertEquals("29/12/2026 14:35", fechaVista("2026-12-29 14:35:10")); assertEquals("", fechaVista(""))
         assertEquals("2026-01-05", buscable("5/1/2026")); assertEquals("MULTIBRANDS", buscable(" multibrands "))
@@ -84,12 +84,81 @@ class CentinelaTest {
         assertEquals("000", sinCeros("000")); assertEquals("A01", sinCeros("00A01"))
         fun w(existe: String) = Wms("https://x/a", "", "", "contenedor") { u -> when {
             "order_nbr=$existe" in u.split("&")[0].substringAfter("?") && u.substringAfter("order_nbr=").substringBefore("&") == existe -> 200 to """{"results":[{"id":9,"cust_name":"M"}]}"""
-            "container?" in u -> 200 to """{"results":[{"lpn":"L1"}]}"""
+            "container?" in u -> 200 to """{"results":[{"lpn":"L1","estado":"Loaded"}]}"""
             else -> 404 to "" } }
         assertEquals("5", w("5").abrir("0005").single().numero)
         assertEquals("0005", w("0005").abrir("0005").single().numero)
         assertEquals("0005", Practica().abrir("5").single().numero)
         falla { w("7").abrir("0005") }
+        assertEquals("0012345678", w("0012345678").abrir("12345678").single().numero)
+    }
+
+    @Test fun etiquetaConDosCodigos() {
+        val c = Conteo(listOf(Orden("0012345678", "1", "X", null, setOf("100000000123456"))), emptyList())
+        assertEquals(Tipo.ES_ORDEN, c.clasificar("12345678").first); assertEquals(Tipo.ES_ORDEN, c.clasificar("0012345678").first)
+        assertEquals(Tipo.AJENO, c.clasificar("0012345679").first); assertEquals(Tipo.OK, c.clasificar("100000000123456").first)
+        assertEquals("123456", numeroGrande("100000000123456")); assertEquals("", numeroGrande("LPN000001"))
+    }
+
+    @Test fun soloCargadoOEnviado() {
+        listOf("Loaded", "SHIPPED ", "Cargado", "Enviado").forEach { assertTrue(it, Estatus.permite(it)) }
+        listOf("Packed", "Picked", "", "Partly Loaded", "Not Loaded").forEach { assertFalse(it, Estatus.permite(it)) }
+        val o = Practica().abrir("0009").single()
+        assertEquals(4, o.lpns.size); assertEquals(2, o.noCargados.size)
+        val c = Conteo(listOf(o), emptyList())
+        assertEquals(4, c.total)
+        assertEquals(Tipo.NO_CARGADO to "LPN000305", c.clasificar("lpn000305")); assertEquals("Packed", c.estadoNoCargado("LPN000305")!!.second)
+        assertEquals(Tipo.OK, c.clasificar("LPN000301").first); assertEquals(Tipo.AJENO, c.clasificar("LPN000999").first)
+        assertTrue(c.reemplazar(listOf(Orden(o.numero, o.wmsId, o.cliente, null, o.lpns + o.noCargados.keys)))); assertEquals(6, c.total)
+        assertTrue("4 en Packed" in falla { Practica().abrir("0010") }.message!!)
+        val w = Wms("https://x/a", "", "", "contenedor") { u -> 200 to if ("order_hdr" in u) """{"results":[{"id":3,"cust_name":"M"}]}"""
+            else """{"results":[{"lpn":"L1","estado":"Loaded"},{"lpn":"L2","estado":"Packed"},{"lpn":"L3"}]}""" }
+        val x = w.refrescar(w.abrir("5")).single()
+        assertEquals(setOf("L1"), x.lpns); assertEquals(mapOf("L2" to "Packed", "L3" to ""), x.noCargados)
+    }
+
+    @Test fun soloLecturaEnElWms() {
+        val f = java.io.File("src/main/java").walk().filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
+        assertTrue(f.isNotEmpty())
+        assertEquals(listOf("GET"), Regex("requestMethod\\s*=\\s*\"(\\w+)\"").findAll(f).map { it.groupValues[1] }.toList())
+        listOf("doOutput", "HttpPost", "okhttp", "\"POST\"", "\"PUT\"", "\"PATCH\"", "\"DELETE\"").forEach { assertFalse(it, it in f) }
+    }
+
+    @Test fun datosAlCerrar() {
+        val ob = Exigencia.OBLIGATORIO; val op = Exigencia.OPCIONAL
+        assertNotNull(Cierre.revisar("Placa", " ", ob, true)); assertNull(Cierre.revisar("Placa", " ", op, true))
+        listOf("AB1234", "123456", "csqu305438-3", "MSCU 1234567").forEach { assertNull(it, Cierre.revisar("Placa", it, ob, true)) }
+        assertNotNull(Cierre.revisar("Placa", "AB#12", op, true)); assertNotNull(Cierre.revisar("Placa", "A1", ob, true))
+        assertEquals("CSQU3054383", Cierre.codigo("csqu305438-3"))
+        assertNotNull(Cierre.revisar("Chofer", "12345", ob, false)); assertNull(Cierre.revisar("Chofer", "José Díaz", ob, false))
+        assertNull(Cierre.revisar("Sello", "", Exigencia.OCULTO, true))
+        assertEquals(op, Exigencia.de("", op)); assertEquals(ob, Exigencia.de("OBLIGATORIO", op))
+    }
+
+    private class Papel : Lienzo {
+        var paginas = 0; val textos = ArrayList<String>(); var maxY = 0f
+        override fun pagina() { paginas++ }
+        override fun texto(t: String, x: Float, y: Float, tam: Float, negrita: Boolean, color: Int) { textos += t; maxY = maxOf(maxY, y); assertTrue(t, x + ancho(t, tam, negrita) <= Informe.ANCHO) }
+        override fun caja(x: Float, y: Float, ancho: Float, alto: Float, color: Int) = Unit
+        override fun ancho(t: String, tam: Float, negrita: Boolean) = t.length * tam * 0.55f
+    }
+
+    @Test fun informe() {
+        val l = (1..130).map { Lectura("1000000001" + it.toString().padStart(5, '0'), "Ana Ruiz", "2026-12-29 10:05:00", false) }
+        val d = DatosInforme("0012345678", "CLIENTE DE EJEMPLO CON UN NOMBRE BASTANTE LARGO, S.A.", false, "", 132, "2026-12-29 10:00:00", "2026-12-29 11:00:05", "Ana Ruiz", "Ana Ruiz", "AB1234", "José Díaz", "", "Dos cajas dañadas", l, listOf("F1", "F2"), "SEG-01", 7, false)
+        val p = Papel(); assertEquals(p.apply { Informe(d, this, 9).dibujar() }.paginas, Informe(d, Papel(), 0).dibujar())
+        l.forEach { x -> assertEquals(1, p.textos.count { it == x.lpn }) }
+        assertTrue("F2" in p.textos); assertTrue(p.maxY <= Informe.ALTO - 28)
+        assertEquals("Entrega_0012345678_20261229_110005.pdf", d.archivo)
+    }
+
+    @Test fun impresionPcl() {
+        assertEquals("192.168.12.53" to 9100, impresora(" 192.168.12.53 ")); assertEquals("ricoh.local" to 9101, impresora("ricoh.local:9101"))
+        listOf("", "192.168.12", "192.168.12.300", "a b", "http://1.1.1.1").forEach { falla { impresora(it) } }
+        fun abrir(c: ByteArray): List<Byte> { val r = ArrayList<Byte>(); var i = 0
+            while (i < c.size) { val n = c[i++].toInt(); if (n >= 0) { repeat(n + 1) { r += c[i++] } } else { repeat(1 - n) { r += c[i] }; i++ } }; return r }
+        val azar = java.util.Random(7)
+        repeat(200) { k -> val f = ByteArray(300) { if (k % 2 == 0) azar.nextInt(256).toByte() else (azar.nextInt(8) / 7).toByte() }; assertEquals(f.toList(), abrir(Pcl.comprimir(f, 300))) }
     }
 
     @Test fun csvYClaves() {

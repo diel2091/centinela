@@ -105,10 +105,30 @@ class InicioActivity : Pantalla() {
         fun pantalla(c: Class<*>): () -> Unit = { startActivity(Intent(this, c)) }
         if (u.nivel >= 1) op += "Historial" to pantalla(HistorialActivity::class.java)
         if (u.nivel >= 2) { op += "Usuarios" to pantalla(UsuariosActivity::class.java); op += "Ajustes" to pantalla(AjustesActivity::class.java) }
+        op += "Imprimir informe" to {
+            fondo(null, { datos.cerradas() }) { l ->
+                if (l.isEmpty()) avisar("Todavía no hay verificaciones cerradas en esta PDT.")
+                else AlertDialog.Builder(this).setTitle("¿Cuál imprimir?").setItems(l.map { "${it.ordenes}\n${it.clientes}, ${fechaVista(it.cerrada)}" }.toTypedArray()) { _, i -> imprimirInforme(l[i].id) }.show()
+            }
+        }
         op += "Cambiar contraseña" to { cambiarClave(false) { avisar("Contraseña cambiada.") } }
         op += "Salir" to { datos.auditar("salida"); Sesion.u = null; startActivity(Intent(this, EntrarActivity::class.java)); finish() }
         AlertDialog.Builder(this).setTitle(u.nombre).setItems(op.map { it.first }.toTypedArray()) { _, i -> op[i].second() }.show()
     }
+}
+
+/** Manda a la Ricoh el informe de cada entrega de la verificación. fin: al terminar o al cancelar. */
+fun Pantalla.imprimirInforme(id: Long, fin: () -> Unit = {}) {
+    val db = Datos.de(this); val cfg = Config(this)
+    trabajar("Imprimiendo…", {
+        val l = db.informes(db.verif(id), cfg.pdt)
+        Impresion.imprimir(cfg.impresora, l)
+        db.auditar("informe impreso", "Verificación $id en ${cfg.impresora}")
+        l.size
+    }, { e ->
+        AlertDialog.Builder(this).setMessage(mensajeDe(e)).setCancelable(false).setNegativeButton("Dejarlo así") { _, _ -> fin() }
+            .setPositiveButton("Reintentar") { _, _ -> imprimirInforme(id, fin) }.show()
+    }) { n -> avisar(if (n == 1) "Informe enviado a la impresora." else "Se enviaron $n informes a la impresora, uno por entrega.", fin) }
 }
 
 /** Consulta el WMS, revisa repetidas y guarda. Lo usan Inicio y Conteo. */
@@ -141,7 +161,7 @@ fun Pantalla.pedirCliente(ordenes: String, actual: String, listo: (String) -> Un
     val n = campo("Cliente o destinatario", actual)
     val antes = alEscanear
     alEscanear = null // mientras escribe, un escaneo no abre otra orden
-    formulario("¿Para quién es?", "Guardar", listOf(texto("El WMS no dice el cliente de: $ordenes. Escríbelo como sale en el papel.", 14f, SUAVE), n)) {
+    formulario("¿Para quién es?", "Guardar", listOf(texto("El WMS no dice el cliente de: $ordenes. Escríbelo como sale en la etiqueta, en Destinatario.", 14f, SUAVE), n)) {
         val c = n.text.toString().trim().replace(Regex("\\s+"), " ").take(80)
         if (c.length < 2) { avisar("Escribe el cliente o destinatario."); false } else { listo(c); true }
     }.setOnDismissListener { alEscanear = antes }
@@ -183,28 +203,34 @@ class ConteoActivity : Pantalla() {
         raiz.mas(columna(8).apply { mas(boton("Cerrar verificación", true, ::cerrar), 0, alto = dp(46)) }, 0)
         alEscanear = ::escaneado
         pintar(); estado(null)
+        avisarSinCargar()
+    }
+
+    private fun avisarSinCargar() {
+        val n = c.noCargados
+        if (n.isNotEmpty()) avisar("Hay ${n.size} bultos de la orden que el WMS no tiene cargados ni enviados (${Estatus.resumen(n.values)}). No se pueden contar.\n\nSi los cargan en el WMS, toca Actualizar.")
     }
 
     private fun abierto() = dialogo?.isShowing == true
 
     private fun pintar() {
         cliente.text = c.ordenes.map { it.cliente }.distinct().joinToString(" / ")
-        numero.text = "${c.contados}"; de.text = "de ${c.total} bultos"
+        numero.text = "${c.contados}"; de.text = "de ${c.total} bultos" + c.noCargados.size.let { if (it == 0) "" else "\n$it sin cargar en el WMS" }
         val faltan = c.faltan
         tabs[1].text = "Faltan (${faltan.size})"
         tabs.forEachIndexed { i, b -> b.background = if (i == vista) forma(0xFFE3F0FF.toInt(), AZUL) else forma(Color.WHITE, LINEA) }
         lista.items = when (vista) {
-            0 -> c.lecturas.map { val o = c.ordenesDe(it.lpn); Item(it.lpn, (if (o.isEmpty()) "Ya no está en la orden: bájalo del camión" else "Orden $o") + (if (it.manual) ", digitado" else "") + "\n" + fechaVista(it.fecha), true) }
-            1 -> faltan.map { Item(it, "Orden ${c.ordenesDe(it)}") }
-            else -> c.ordenes.map { o -> val n = c.contadosDe(o); Item("${o.numero}   $n/${o.lpns.size}" + if (n == o.lpns.size) "  ✔" else "", o.cliente + (if (o.clienteManual) " (escrito a mano)" else "") + (o.carga?.let { ", transporte $it" } ?: ""), corregir = o.takeIf { it.clienteManual }) }
+            0 -> c.lecturas.map { val o = c.ordenesDe(it.lpn); Item(it.lpn, (if (o.isEmpty()) "Ya no figura cargado en esta orden: bájalo del camión" else "Orden $o") + (if (it.manual) ", digitado" else "") + "\n" + fechaVista(it.fecha), true) }
+            1 -> faltan.map { Item(it, numeroGrande(it).let { g -> if (g.isEmpty()) "" else "Número grande en la etiqueta: $g\n" } + "Orden ${c.ordenesDe(it)}") }
+            else -> c.ordenes.map { o -> val n = c.contadosDe(o); Item("${o.numero}   $n/${o.lpns.size}" + if (n == o.lpns.size) "  ✔" else "", o.cliente + (if (o.clienteManual) " (escrito a mano)" else "") + (o.carga?.let { ", transporte $it" } ?: "") + (if (o.noCargados.isEmpty()) "" else "\nSin cargar en el WMS: ${Estatus.resumen(o.noCargados.values)}"), corregir = o.takeIf { it.clienteManual }) }
         }
     }
 
     /** null = reposo; si está completo, reposo es verde. */
     private fun estado(t: Tipo?, m: String? = null) {
-        val listo = c.completo && t != Tipo.AJENO && t != Tipo.REPETIDO
-        val fondo = when { listo -> VERDE; t == Tipo.AJENO -> ROJO; t == Tipo.REPETIDO -> AMBAR2; t == Tipo.OK -> VERDE2; else -> Color.WHITE }
-        val claro = listo || t == Tipo.AJENO
+        val listo = c.completo && (t == null || t == Tipo.OK)
+        val fondo = when { listo -> VERDE; t == Tipo.AJENO || t == Tipo.NO_CARGADO -> ROJO; t == Tipo.REPETIDO || t == Tipo.ES_ORDEN -> AMBAR2; t == Tipo.OK -> VERDE2; else -> Color.WHITE }
+        val claro = listo || t == Tipo.AJENO || t == Tipo.NO_CARGADO
         panel.setBackgroundColor(fondo)
         listOf(cliente, numero, msg).forEach { it.setTextColor(if (claro) Color.WHITE else TINTA) }
         de.setTextColor(if (claro) Color.WHITE else SUAVE)
@@ -227,6 +253,8 @@ class ConteoActivity : Pantalla() {
                 if (c.completo) son.lista() else son.ok()
             }
             Tipo.REPETIDO -> { son.repetido(); estado(Tipo.REPETIDO, "Repetido: $lpn") }
+            Tipo.NO_CARGADO -> { datos.ajeno(id, lpn); son.error(); estado(Tipo.NO_CARGADO, "NO ESTÁ CARGADO EN EL WMS (${Estatus.nombre(c.estadoNoCargado(lpn)?.second.orEmpty())}): ${sinCeros(lpn)}") }
+            Tipo.ES_ORDEN -> { son.repetido(); estado(Tipo.ES_ORDEN, "Ese es el código de la orden. Escanea el de abajo: LPN") }
             Tipo.AJENO -> { datos.ajeno(id, lpn); son.error(); estado(Tipo.AJENO, "NO ES DE ESTAS ÓRDENES: ${sinCeros(lpn)}") }
         }
     }
@@ -271,14 +299,24 @@ class ConteoActivity : Pantalla() {
 
     private fun pedirCierre(reconfirmada: Boolean) {
         val ok = c.completo
-        val motivo = campo("Motivo de la diferencia"); val placa = campo("Placa del camión (opcional)", mayus = true); val cond = campo("Conductor (opcional)")
-        val t = if (ok) "${c.total} de ${c.total} bultos." else listOfNotNull(c.faltan.size.takeIf { it > 0 }?.let { "Faltan $it de ${c.total} bultos." }, c.sobrantes.size.takeIf { it > 0 }?.let { "$it contados ya no están en la orden." }).joinToString(" ")
-        dialogo = formulario(if (ok) "Conteo completo" else "Hay diferencias", "Cerrar", listOfNotNull(texto(t), motivo.takeIf { !ok }, placa, cond)) {
+        val motivo = campo("Motivo de la diferencia"); fun pide(n: String, e: Exigencia) = n + if (e == Exigencia.OBLIGATORIO) " (obligatorio)" else " (opcional)"
+        val cfg = config
+        val placa = campo(pide("Placa o contenedor", cfg.placa), mayus = true); val cond = campo(pide("Chofer", cfg.chofer)); val sello = campo(pide("Número de sello", cfg.sello), mayus = true)
+        val t = (if (ok) "${c.total} de ${c.total} bultos." else "") + listOfNotNull(c.faltan.size.takeIf { it > 0 }?.let { "Faltan $it de ${c.total} bultos." }, c.sobrantes.size.takeIf { it > 0 }?.let { "$it contados ya no figuran cargados en la orden." }).joinToString(" ") +
+            c.noCargados.size.let { if (it == 0) "" else "\n$it bultos sin cargar en el WMS no deben salir en el camión." }
+        dialogo = formulario(if (ok) "Conteo completo" else "Hay diferencias", "Cerrar", listOfNotNull(texto(t), motivo.takeIf { !ok }, placa.takeIf { cfg.placa != Exigencia.OCULTO }, cond.takeIf { cfg.chofer != Exigencia.OCULTO }, sello.takeIf { cfg.sello != Exigencia.OCULTO })) {
             val m = motivo.text.toString().trim()
+            val err = Cierre.revisar("Placa o contenedor", placa.text.toString(), cfg.placa, true)
+                ?: Cierre.revisar("Chofer", cond.text.toString(), cfg.chofer, false)
+                ?: Cierre.revisar("Número de sello", sello.text.toString(), cfg.sello, true)
             if (!ok && m.length < 5) { avisar("Escribe el motivo de la diferencia."); false }
+            else if (err != null) { avisar(err); false }
             else {
-                datos.cerrar(id, if (ok) "completa" else "incompleta", placa.text.toString(), cond.text.toString(), m, reconfirmada)
-                finish(); true
+                datos.cerrar(id, if (ok) "completa" else "incompleta", placa.text.toString(), cond.text.toString(), sello.text.toString(), m, reconfirmada)
+                AlertDialog.Builder(this).setTitle("Verificación cerrada").setMessage("¿Imprimir el informe ahora?").setCancelable(false)
+                    .setNegativeButton("No") { _, _ -> finish() }.setPositiveButton("Imprimir") { _, _ -> imprimirInforme(id) { finish() } }.show()
+                alEscanear = null // ya no se cuenta nada más
+                true
             }
         }
     }
@@ -309,24 +347,30 @@ class HistorialActivity : Pantalla() {
             appendLine("${v.estadoTexto}: ${v.contados} de ${v.total} bultos")
             appendLine("Inició: ${fechaVista(v.creada)}, ${v.agente}")
             if (v.cerrada.isNotEmpty()) appendLine("${if (v.estado == "anulada") "Anulada" else "Salida"}: ${fechaVista(v.cerrada)}, ${v.cerro}")
-            if (v.placa.isNotEmpty()) appendLine("Placa: ${v.placa}")
-            if (v.conductor.isNotEmpty()) appendLine("Conductor: ${v.conductor}")
+            if (v.placa.isNotEmpty()) appendLine("Placa o contenedor: ${v.placa}")
+            if (v.conductor.isNotEmpty()) appendLine("Chofer: ${v.conductor}")
+            if (v.sello.isNotEmpty()) appendLine("Sello: ${v.sello}")
             if (v.motivo.isNotEmpty()) appendLine("Motivo: ${v.motivo}")
             if (!v.reconfirmada) appendLine("Se cerró sin reconfirmar con el WMS.")
             c.ordenes.forEach { appendLine("\nOrden ${it.numero}, ${it.cliente}${if (it.clienteManual) " (escrito a mano)" else ""}: ${c.contadosDe(it)}/${it.lpns.size}") }
             if (c.faltan.isNotEmpty()) appendLine("\nFaltan:\n" + c.faltan.joinToString("\n"))
-            if (c.sobrantes.isNotEmpty()) appendLine("\nYa no están en la orden:\n" + c.sobrantes.joinToString("\n"))
-            if (aj.isNotEmpty()) appendLine("\nCódigos que no eran de estas órdenes:\n" + aj.joinToString("\n") { it.first })
+            if (c.sobrantes.isNotEmpty()) appendLine("\nYa no figuran cargados en la orden:\n" + c.sobrantes.joinToString("\n"))
+            if (aj.isNotEmpty()) appendLine("\nCódigos rechazados:\n" + aj.joinToString("\n") { it.first + if (c.estadoNoCargado(it.first) != null) " (no estaba cargado en el WMS)" else "" })
             if (c.lecturas.isNotEmpty()) appendLine("\nContados:\n" + c.lecturas.joinToString("\n") { it.lpn + "\n   " + fechaVista(it.fecha) + ", " + it.usuario + if (it.manual) " (digitado)" else "" })
         }
         AlertDialog.Builder(this).setTitle("Verificación ${v.id}").setMessage(t).setPositiveButton("Listo", null).apply {
-            if (v.estado == "abierta") setNegativeButton("Anular") { _, _ -> anular(v) } }.show()
+            if (v.estado == "abierta") setNegativeButton("Anular") { _, _ -> anular(v) }
+            else if (v.estado != "anulada") setNegativeButton("Reenviar informe") { _, _ -> reenviar(v) }.setNeutralButton("Imprimir") { _, _ -> imprimirInforme(v.id) } }.show()
+    }
+    private fun reenviar(v: Verif) {
+        if (config.carpeta.isEmpty()) return avisar("Falta configurar la carpeta de red en Ajustes.")
+        fondo("Enviando…", { Red.reenviar(datos, config, v) }) { avisar("Informe guardado en la carpeta de red."); refrescar() }
     }
     private fun anular(v: Verif) {
         val m = campo("Motivo")
         formulario("Anular verificación ${v.id}", "Anular", listOf(m)) {
             if (m.text.trim().length < 5) { avisar("Escribe el motivo."); false }
-            else { datos.cerrar(v.id, "anulada", "", "", m.text.toString(), true); refrescar(); true }
+            else { datos.cerrar(v.id, "anulada", "", "", "", m.text.toString(), true); refrescar(); true }
         }
     }
 }
@@ -388,6 +432,28 @@ class AjustesActivity : Pantalla() {
         poner("redUsuario", "Usuario (DOMINIO\\usuario)", config.redUsuario)
         poner("redClave", if (config.redClave.isEmpty()) "Contraseña" else "Contraseña (vacío = dejar la actual)", "", true)
         c.mas(boton("Guardar y probar carpeta", true) { if (guardar()) fondo("Probando…", { Red.probar(config) }) { avisar("La carpeta funciona.") } }, 12, alto = dp(46))
+        titulo("Impresora de informes")
+        poner("impresora", "IP de la Ricoh", config.impresora)
+        c.mas(boton("Guardar e imprimir prueba", true) {
+            val ip = v("impresora").trim()
+            try { impresora(ip) } catch (e: IllegalArgumentException) { avisar(e.message!!); return@boton }
+            config.impresora = ip; config.guardar(); datos.auditar("impresora cambiada", ip)
+            fondo("Imprimiendo…", { Impresion.prueba(ip, config.pdt) }) { avisar("Enviado. Revisa que salga la hoja en la impresora.") }
+        }, 12, alto = dp(46))
+        titulo("Datos que se piden al cerrar")
+        val ex = listOf("Placa o contenedor" to config.placa, "Chofer" to config.chofer, "Número de sello" to config.sello).map { (n, e) ->
+            c.mas(texto(n, 13f, SUAVE), 8)
+            Spinner(this).also { s ->
+                s.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, Exigencia.entries.map { it.texto })
+                s.setSelection(e.ordinal); c.mas(s, 0, alto = dp(44))
+            }
+        }
+        c.mas(boton("Guardar datos al cerrar", true) {
+            val v = ex.map { Exigencia.entries[it.selectedItemPosition].name }
+            config.exPlaca = v[0]; config.exChofer = v[1]; config.exSello = v[2]
+            config.guardar(); datos.auditar("datos al cerrar cambiados", "Placa ${v[0]}, chofer ${v[1]}, sello ${v[2]}")
+            avisar("Guardado. Se aplica desde el próximo cierre en esta PDT.")
+        }, 12, alto = dp(46))
         titulo("Control")
         c.mas(boton("Ver auditoría") { fondo("Revisando…", { datos.auditoriaIntegra() to datos.auditoria() }) { (ok, l) ->
             AlertDialog.Builder(this).setTitle(if (ok) "Bitácora íntegra" else "¡La bitácora fue alterada!").setItems(l.toTypedArray(), null).setPositiveButton("Listo", null).show() } })
@@ -421,14 +487,14 @@ class AjustesActivity : Pantalla() {
         alEscanear = { o.setText(it.trim()) }
         d.setOnDismissListener { alEscanear = null }
     }
-    private fun resultado(h: Cabecera, r: Map<String, Result<Set<String>>>) {
+    private fun resultado(h: Cabecera, r: Map<String, Result<Map<String, String>>>) {
         val t = "Orden ${h.numero}\nCliente: ${h.cliente.ifEmpty { "el WMS no lo trae; se escribirá a mano" }}\n\nToca la opción que coincide EXACTO con el WMS. Si ninguna coincide, cancela."
         val c = columna(16); c.mas(texto(t), 0)
         val d = AlertDialog.Builder(this).setTitle("Resultado").setView(android.widget.ScrollView(this).apply { addView(c) }).setNegativeButton("Ninguna coincide", null).create()
         r.forEach { (k, v) ->
             val l = v.getOrNull()
             if (l.isNullOrEmpty()) c.mas(texto("Consulta $k: " + (v.exceptionOrNull()?.message ?: "sin LPN"), 14f, SUAVE), 12)
-            else c.mas(boton("Consulta $k: ${l.size} LPN\n" + l.take(3).joinToString(", ")) {
+            else c.mas(boton("Consulta $k: ${l.size} LPN, ${l.values.count(Estatus::permite)} cargados o enviados\n" + l.keys.take(3).joinToString(", ")) {
                 config.consulta = k; config.real = true; config.guardar(); datos.auditar("modo real activado", "Consulta $k, orden ${h.numero}, ${l.size} LPN")
                 d.dismiss(); avisar("Listo. Centinela ya trabaja con el WMS real, solo lectura.") { recreate() }
             }, 12)
