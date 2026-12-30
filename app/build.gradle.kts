@@ -15,7 +15,9 @@ android {
         targetSdk = 34
         // Siempre sube, aunque se vuelva a crear el repositorio: así Android acepta actualizar encima.
         versionCode = (System.currentTimeMillis() / 60_000 - 29_453_760).toInt()
-        versionName = "1.0.$numero"
+        versionName = rootProject.file("version.txt").readText().trim()
+        // Número de compilación de GitHub, para saber exactamente qué APK está instalada.
+        resValue("string", "compilacion", "$numero")
     }
     signingConfigs {
         if (firma != null) create("fija") {

@@ -105,6 +105,8 @@ abstract class Pantalla : Activity() {
     fun <T> trabajar(texto: String, tarea: () -> T, error: (Exception) -> Unit = { avisar(mensaje(it)) }, listo: (T) -> Unit) = fondo(texto, tarea, error, listo)
     fun mensajeDe(e: Exception) = mensaje(e)
 
+    val version: String get() = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+
     // ---- Piezas ----
     fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     fun columna(margen: Int = 0) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; dp(margen).let { setPadding(it, it, it, it) } }

@@ -19,8 +19,17 @@ class Caido(m: String) : ErrorWms(m)
 /** filtros: cómo buscar en el WMS las demás órdenes del mismo destinatario; vacío si no se sabe. */
 class Cabecera(val numero: String, val id: String, val cliente: String, val filtros: Map<String, String> = emptyMap())
 
-/** Otra entrega del mismo cliente que también está cargada o enviada. */
-class Otra(val numero: String, val id: String, val estado: String, val cuando: String)
+/** Otra entrega que puede ir en el mismo camión. carga: número de carga del WMS que comparten, o vacío si solo es del mismo cliente. */
+class Otra(val numero: String, val id: String, val carga: String, val nota: String)
+
+/** Primero las de la misma carga; después las recientes del mismo cliente. Si una consulta falla, se usa la otra. */
+fun Fuente.sugerir(numero: String, creadas: String, enviadas: String): List<Otra> {
+    val c = orden(numero); var fallo: ErrorWms? = null
+    fun intento(f: () -> List<Otra>) = try { f() } catch (e: NoExiste) { emptyList() } catch (e: ErrorWms) { fallo = e; emptyList() }
+    val l = (intento { mismaCarga(c) } + intento { otras(c, creadas, enviadas) }).distinctBy { sinCeros(it.numero) }.take(40)
+    if (l.isEmpty()) fallo?.let { throw it }
+    return l
+}
 
 interface Fuente {
     fun orden(numero: String): Cabecera
@@ -28,8 +37,10 @@ interface Fuente {
     fun lpns(id: String): Map<String, String>
     /** Orden -> (LPN -> estatus) de un transporte (load). */
     fun carga(numero: String): Map<String, Map<String, String>>
-    /** Entregas cargadas o enviadas del mismo cliente con movimiento desde esa fecha (AAAA-MM-DD). */
-    fun otras(c: Cabecera, desde: String): List<Otra>
+    /** Entregas que el WMS puso en la misma carga (camión), sean del cliente que sean. */
+    fun mismaCarga(c: Cabecera): List<Otra>
+    /** Del mismo cliente: cargadas sin salir y creadas desde una fecha, o enviadas desde otra (AAAA-MM-DD). */
+    fun otras(c: Cabecera, creadas: String, enviadas: String): List<Otra>
 }
 
 private fun armar(numero: String, id: String, cliente: String, carga: String?, todos: Map<String, String>, manual: Boolean = false) =
@@ -201,12 +212,26 @@ class Wms(
         return Cabecera(numero, r[0].txt("id"), nombre, f)
     }
 
-    override fun otras(c: Cabecera, desde: String): List<Otra> {
+    override fun mismaCarga(c: Cabecera): List<Otra> {
+        val cargas = todo("ob_stop_dtl", linkedMapOf("container_id__cntr_inv__to_from_inv__order_dtl_id__order_id" to c.id,
+            "values_list" to "ob_stop_id__load_id__load_nbr:carga", "ordering" to "ob_stop_id__load_id__load_nbr", "distinct" to "1"))
+            .map { it.txt("carga") }.filter { it.isNotEmpty() }.distinct()
+        return cargas.flatMap { n ->
+            carga(n).filterKeys { sinCeros(it) != sinCeros(c.numero) }.mapNotNull { (o, l) ->
+                l.values.count(Estatus::permite).let { b -> if (b == 0) null else Otra(o, "", n, "$b bultos, misma carga $n en el WMS") }
+            }
+        }
+    }
+
+    override fun otras(c: Cabecera, creadas: String, enviadas: String): List<Otra> {
         if (c.filtros.isEmpty()) return emptyList()
-        return todo("order_hdr", c.filtros + linkedMapOf("mod_ts__gte" to "${desde}T00:00:00", "ordering" to "-mod_ts",
-            "values_list" to "id:wms,order_nbr:orden,status_id__description:estado,mod_ts:cuando"))
-            .map { Otra(it.txt("orden").uppercase(), it.txt("wms"), it.txt("estado"), it.txt("cuando").replace('T', ' ')) }
-            .filter { it.numero.isNotEmpty() && it.id != c.id && Estatus.ordenEnSalida(it.estado) }.take(60)
+        fun pedir(extra: Pair<String, String>, mas: Map<String, String> = emptyMap()) = todo("order_hdr", c.filtros + extra + mas + linkedMapOf("ordering" to "-create_ts",
+            "values_list" to "id:wms,order_nbr:orden,status_id__description:estado,create_ts:creada,order_shipped_ts:salida"))
+        // Sin salir todavía y recientes, o enviadas desde ayer. Así no aparecen las de meses o años atrás.
+        return (pedir("order_shipped_ts__isnull" to "true", mapOf("create_ts__gte" to "${creadas}T00:00:00")) + pedir("order_shipped_ts__gte" to "${enviadas}T00:00:00"))
+            .filter { it.txt("orden").isNotEmpty() && it.txt("wms") != c.id && Estatus.ordenEnSalida(it.txt("estado")) }
+            .map { x -> Otra(x.txt("orden").uppercase(), x.txt("wms"), "", "Mismo cliente, " + Estatus.nombre(x.txt("estado")) +
+                x.txt("salida").let { if (it.isEmpty()) ", creada " + fechaVista(x.txt("creada").take(10)) else " " + fechaVista(it.replace('T', ' ')) }) }
     }
 
     override fun lpns(id: String) = lpns(id, consulta)
@@ -239,8 +264,8 @@ class Practica : Fuente {
 
     override fun orden(numero: String) = if (sinCeros(numero) == "99") throw Caido("El WMS no responde (práctica).") else datos.entries.firstOrNull { sinCeros(it.key) == sinCeros(numero) }?.let { Cabecera(it.key, it.key, it.value.first) }
         ?: throw NoExiste("No existe la orden $numero.")
-    override fun otras(c: Cabecera, desde: String) = datos.filter { it.key != c.id && it.value.first == c.cliente && c.cliente.isNotEmpty() }
-        .map { Otra(it.key, it.key, "Loaded", "$desde 08:00") }
+    override fun mismaCarga(c: Cabecera) = if (c.id == "0005") listOf(Otra("0006", "0006", "T100", "6 bultos, misma carga T100 en el WMS")) else emptyList()
+    override fun otras(c: Cabecera, creadas: String, enviadas: String) = if (c.id == "0005") listOf(Otra("0007", "0007", "", "Mismo cliente, Loaded, creada ${fechaVista(creadas)}")) else emptyList()
     override fun lpns(id: String) = datos.getValue(id).let { (_, n, ini) ->
         (ini until ini + n).map { "LPN" + it.toString().padStart(6, '0') to (if (it in 305..399 || it > 400) "Packed" else "Loaded") }.toMap() }
     override fun carga(numero: String) = if (numero == "T100") listOf("0005", "0006").associateWith { lpns(it) }

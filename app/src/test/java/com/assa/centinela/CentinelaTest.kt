@@ -209,20 +209,29 @@ class CentinelaTest {
         val q = Papel(); Informe(d(2, "Coincide con el WMS: 2 bultos."), q, 1).dibujar(); assertTrue("COMPLETA" in q.textos)
     }
 
-    @Test fun otrasEntregasDelCliente() {
+    @Test fun otrasEntregasDelCamion() {
         val urls = ArrayList<String>()
-        fun w(cab: String) = Wms("https://x/a", "", "", "contenedor") { u -> urls += URLDecoder.decode(u, "UTF-8")
-            if ("mod_ts__gte" !in u) 200 to """{"results":[$cab]}""" else 200 to """{"results":[
-              {"wms":3,"orden":"10","estado":"Loaded","cuando":"2026-12-30T09:15:00-05:00"},{"wms":4,"orden":"11","estado":"Shipped","cuando":"2026-12-29T09:15:00"},
-              {"wms":5,"orden":"12","estado":"Created","cuando":""},{"wms":6,"orden":"13","estado":"Partly Loaded","cuando":""}]}""" }
-        val f = w("""{"id":3,"cust_name":"Grupo A","facility_id":{"id":7,"key":"PA2"}}""")
-        val l = f.otras(f.orden("10"), "2026-12-27")
-        assertEquals(listOf("11", "13"), l.map { it.numero }); assertEquals("29/12/2026 09:15", fechaVista(l[0].cuando))
-        listOf("cust_name=Grupo A", "facility_id=7", "mod_ts__gte=2026-12-27T00:00:00").forEach { assertTrue(it, it in urls.last()) }
-        w("""{"id":3,"dest_facility_id":{"id":88,"key":"T1"}}""").let { it.otras(it.orden("10"), "2026-12-27") }
-        assertTrue("dest_facility_id=88" in urls.last())
-        assertTrue(w("""{"id":3}""").let { it.otras(it.orden("10"), "2026-12-27") }.isEmpty())
-        assertEquals(listOf("0006"), Practica().let { it.otras(it.orden("5"), "2026-12-27") }.map { it.numero })
+        fun w(cab: String, carga: Int = 200) = Wms("https://x/a", "", "", "contenedor") { u0 -> val u = URLDecoder.decode(u0, "UTF-8"); urls += u; when {
+            "ob_stop_dtl" in u && carga != 200 -> carga to ""
+            "ob_stop_dtl" in u && "load_nbr=C1" in u -> 200 to """{"results":[{"lpn":"L1","estado":"Loaded","orden":"10"},{"lpn":"L2","estado":"Loaded","orden":"20"},{"lpn":"L3","estado":"Loaded","orden":"20"},{"lpn":"L4","estado":"Packed","orden":"21"}]}"""
+            "ob_stop_dtl" in u -> 200 to """{"results":[{"carga":"C1"}]}"""
+            "isnull=true" in u -> 200 to """{"results":[{"wms":3,"orden":"10","estado":"Loaded"},{"wms":4,"orden":"20","estado":"Loaded","creada":"2026-12-22T08:00:00"},{"wms":5,"orden":"12","estado":"Created"},{"wms":6,"orden":"13","estado":"Partly Loaded","creada":"2026-12-22T08:00:00"}]}"""
+            "order_shipped_ts__gte" in u -> 200 to """{"results":[{"wms":7,"orden":"14","estado":"Shipped","salida":"2026-12-30T09:15:00-05:00"}]}"""
+            else -> 200 to """{"results":[$cab]}""" } }
+        val cab = """{"id":3,"cust_name":"Grupo A","facility_id":{"id":7,"key":"PA2"}}"""
+        val l = w(cab).sugerir("10", "2026-11-15", "2026-12-29")
+        assertEquals(listOf("20" to "C1", "13" to "", "14" to ""), l.map { it.numero to it.carga })
+        assertTrue(l[0].nota.startsWith("2 bultos")); assertTrue("30/12/2026 09:15" in l[2].nota); assertTrue("22/12/2026" in l[1].nota)
+        assertTrue(urls.any { "create_ts__gte=2026-11-15T00:00:00" in it && "cust_name=Grupo A" in it && "facility_id=7" in it })
+        assertEquals(listOf("20", "13", "14"), w(cab, 400).sugerir("10", "2026-11-15", "2026-12-29").map { it.numero })
+        assertEquals(listOf("20"), w("""{"id":3}""").sugerir("10", "2026-11-15", "2026-12-29").map { it.numero })
+        falla { w("""{"id":3}""", 503).sugerir("10", "2026-11-15", "2026-12-29") }
+        assertEquals(listOf("0006", "0007"), Practica().sugerir("5", "2026-11-15", "2026-12-29").map { it.numero })
+    }
+
+    @Test fun versionConNovedades() {
+        assertEquals(java.io.File("../version.txt").readText().trim(), Novedades.LISTA.first().first)
+        assertTrue(Novedades.LISTA.all { it.second.isNotEmpty() })
     }
 
     @Test fun csvYClaves() {

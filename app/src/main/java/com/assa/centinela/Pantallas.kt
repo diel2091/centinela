@@ -40,7 +40,7 @@ class EntrarActivity : Pantalla() {
         val b = boton(if (nuevo) "Crear y entrar" else "Entrar", true, ::ir)
         c.mas(b, 14, alto = dp(48))
         (if (nuevo) rep else cl).setOnEditorActionListener { _, _, e -> if (e == null || e.action == KeyEvent.ACTION_DOWN) ir(); true }
-        c.mas(texto("Versión " + packageManager.getPackageInfo(packageName, 0).versionName, 12f, SUAVE).apply { gravity = Gravity.CENTER }, 16)
+        c.mas(texto("Versión $version, compilación ${getString(R.string.compilacion)}", 13f, SUAVE).apply { gravity = Gravity.CENTER }, 16)
     }
     private fun seguir() { startActivity(Intent(this, InicioActivity::class.java)); finish() }
 }
@@ -69,7 +69,7 @@ class InicioActivity : Pantalla() {
     @Volatile private var malas = ""
 
     override fun armar() {
-        barra("Centinela", ::menu)
+        barra("Centinela $version", ::menu)
         val c = columna(12); raiz.mas(c, 0)
         c.mas(texto("Escanea o escribe la orden o el transporte", 14f, SUAVE), 0)
         cod = campo("Ej. 0005", mayus = true)
@@ -118,6 +118,10 @@ class InicioActivity : Pantalla() {
                 else AlertDialog.Builder(this).setTitle("¿Cuál imprimir?").setItems(l.map { "${it.ordenes}\n${it.clientes}, ${fechaVista(it.cerrada)}" }.toTypedArray()) { _, i -> imprimirInforme(l[i].id) }.show()
             }
         }
+        op += "Versión y novedades" to {
+            AlertDialog.Builder(this).setTitle("Centinela $version, compilación ${getString(R.string.compilacion)}").setMessage(Novedades.texto()).setPositiveButton("Listo", null).show()
+            Unit
+        }
         op += "Cambiar contraseña" to { cambiarClave(false) { avisar("Contraseña cambiada.") } }
         op += "Salir" to { datos.auditar("salida"); Sesion.u = null; startActivity(Intent(this, EntrarActivity::class.java)); finish() }
         AlertDialog.Builder(this).setTitle(u.nombre).setItems(op.map { it.first }.toTypedArray()) { _, i -> op[i].second() }.show()
@@ -141,15 +145,16 @@ fun Pantalla.imprimirInforme(id: Long, fin: () -> Unit = {}) {
 /** Consulta el WMS, revisa repetidas y guarda. Lo usan Inicio y Conteo. */
 fun Pantalla.abrirOrden(t: String, verif: Long?, fin: () -> Unit, listo: (Long) -> Unit) {
     val db = Datos.de(this); val cfg = Config(this); val practica = !cfg.real
-    var otras = emptyList<Pair<Otra, List<Verif>>>()
+    var otras = emptyList<Pair<Otra, List<Verif>>>(); var fallo = ""
     trabajar("Buscando en el WMS…", {
         val f = cfg.fuente()
         val l = f.abrir(codigoValido(t))
         // Las demás entregas del cliente son una ayuda: si esa consulta falla, se sigue con la que escaneó.
         otras = if (l.size != 1 || l[0].carga != null || l[0].cliente.isEmpty()) emptyList() else try {
-            f.otras(f.orden(l[0].numero), fecha(System.currentTimeMillis() - 3 * 86_400_000L).take(10)).map { o ->
+            fun hace(dias: Int) = fecha(System.currentTimeMillis() - dias * 86_400_000L).take(10)
+            f.sugerir(l[0].numero, hace(45), hace(1)).map { o ->
                 o to db.previas(Orden(o.numero, o.id, "", null, emptySet()), practica) }.filter { (_, p) -> p.none { it.estado == "abierta" } }
-        } catch (e: ErrorWms) { emptyList() }
+        } catch (e: ErrorWms) { fallo = e.message.orEmpty(); emptyList() }
         l to l.associateWith { db.previas(it, practica) }
     }, { e -> fin(); if (e is Caido) ofrecerSinWms(t, verif, e.message.orEmpty(), listo) else avisar(mensajeDe(e)) }) { (l, prev) ->
         fin()
@@ -158,6 +163,7 @@ fun Pantalla.abrirOrden(t: String, verif: Long?, fin: () -> Unit, listo: (Long) 
         fun guardar() {
             val sin = l.filter { it.cliente.isEmpty() }
             if (sin.isNotEmpty()) pedirCliente(sin.joinToString { it.numero }, "") { c -> guardarCon(l.map { if (it.cliente.isEmpty()) it.conCliente(c) else it }) }
+            else if (otras.isEmpty() && fallo.isNotEmpty()) avisar("No se pudo buscar si hay más entregas para este camión:\n$fallo\n\nSi las hay, agrégalas con + Orden.") { guardarCon(l) }
             else if (otras.isEmpty()) guardarCon(l)
             else elegirOtras(l[0], otras) { nums ->
                 if (nums.isEmpty()) guardarCon(l) else trabajar("Trayendo ${nums.size} entregas más…", {
@@ -184,10 +190,11 @@ fun Pantalla.abrirOrden(t: String, verif: Long?, fin: () -> Unit, listo: (Long) 
 
 /** Lista con casillas de las demás entregas del cliente. También se marcan escaneando su código en el papel. */
 fun Pantalla.elegirOtras(esta: Orden, otras: List<Pair<Otra, List<Verif>>>, listo: (List<String>) -> Unit) {
-    val marcadas = BooleanArray(otras.size)
-    val textos = otras.map { (o, p) -> o.numero + "\n" + Estatus.nombre(o.estado) + ", " + fechaVista(o.cuando) + if (p.isEmpty()) "" else ", YA VERIFICADA ${fechaVista(p[0].cerrada)}" }
+    // Las de la misma carga vienen marcadas: el WMS dice que van en este camión. El agente confirma.
+    val marcadas = BooleanArray(otras.size) { otras[it].first.carga.isNotEmpty() && otras[it].second.isEmpty() }
+    val textos = otras.map { (o, p) -> o.numero + "\n" + o.nota + if (p.isEmpty()) "" else ", YA VERIFICADA ${fechaVista(p[0].cerrada)}" }
     val antes = alEscanear
-    val d = AlertDialog.Builder(this).setTitle("${esta.cliente} tiene ${otras.size} ${if (otras.size == 1) "entrega" else "entregas"} más. Marca las que se van con ${esta.numero}")
+    val d = AlertDialog.Builder(this).setTitle("¿Qué más se va con ${esta.numero}? (${esta.cliente})")
         .setMultiChoiceItems(textos.toTypedArray(), marcadas) { _, i, v -> marcadas[i] = v }
         .setCancelable(false).setNegativeButton("Solo esta") { _, _ -> listo(emptyList()) }
         .setNeutralButton("Marcar todas", null)

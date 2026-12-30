@@ -52,6 +52,10 @@ En curso: *Historial*, tocar la verificación, **Anular**. Ya cerrada: **Opcione
 
 La app ofrece **Contar sin WMS**: se escribe el destinatario y la cantidad de bultos, y se escanean los LPN. Con varias entregas, el código de cada una cambia a cuál se suman. Cuando el WMS vuelve, la app compara sola y vuelve a mandar el informe con el resultado. Para practicar: entrega 0099. En Ajustes se puede exigir un administrador o prohibirlo.
 
+## Versiones
+
+Cada cambio sube el número en `version.txt` y se anota en `Novedades.kt`; si no coinciden, GitHub no compila. En la app se ve en la entrada, en la pantalla principal y en *Menú, Versión y novedades*.
+
 ## Si se pierde una PDT
 
 Cambia la contraseña del API en el WMS y la de la carpeta de red, y actualízalas en las demás PDT.
