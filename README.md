@@ -2,7 +2,7 @@
 
 App para PDT Zebra MC3300 que verifica la salida de mercancía: escaneas la orden o el transporte, cuentas los LPN y ves la barra llenarse. **Lee Oracle WMS y nunca le escribe.** No necesita servidor.
 
-Este repositorio no lleva usuarios ni contraseñas, ni la dirección del WMS. Solo trae la IP interna de la impresora por defecto. Se escriben en la PDT y quedan cifrados ahí.
+Este repositorio no lleva usuarios ni contraseñas, ni la dirección del WMS. Sí trae por defecto dos direcciones internas: la impresora y la carpeta de los informes. Se escriben en la PDT y quedan cifrados ahí.
 
 ## Publicar
 
@@ -43,6 +43,14 @@ Solo los LPN que el WMS tenga en estatus **Loaded** (cargado) o **Shipped** (env
 | Agente | Verificar |
 | Supervisor | Lo anterior, historial y anular |
 | Administrador | Todo, más usuarios, ajustes y auditoría |
+
+## Anular o eliminar
+
+En curso: *Historial*, tocar la verificación, **Anular**. Ya cerrada: **Opciones, Eliminar**, con motivo y la contraseña de un administrador. Su PDF pasa a `Informes\Eliminadas`, marcado SIN VALIDEZ, y todo queda en la auditoría.
+
+## Si el WMS no responde
+
+La app ofrece **Contar sin WMS**: se escribe el destinatario y la cantidad de bultos, y se escanean los LPN. Con varias entregas, el código de cada una cambia a cuál se suman. Cuando el WMS vuelve, la app compara sola y vuelve a mandar el informe con el resultado. Para practicar: entrega 0099. En Ajustes se puede exigir un administrador o prohibirlo.
 
 ## Si se pierde una PDT
 

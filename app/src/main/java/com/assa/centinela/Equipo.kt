@@ -135,8 +135,12 @@ object Red {
             put("jcifs.resolveOrder", "DNS"); put("jcifs.smb.client.responseTimeout", "15000")
             put("jcifs.smb.client.connTimeout", "8000"); put("jcifs.smb.client.soTimeout", "20000")
         }
-        val dom = if ('\\' in c.redUsuario) c.redUsuario.substringBefore('\\') else ""
-        val ctx = BaseContext(PropertyConfiguration(p)).withCredentials(NtlmPasswordAuthenticator(dom, c.redUsuario.substringAfter('\\'), c.redClave))
+        // Active Directory: DOMINIO\\usuario o usuario@dominio
+        val (dom, us) = c.redUsuario.let { u -> when {
+            '\\' in u -> u.substringBefore('\\') to u.substringAfter('\\')
+            '@' in u -> u.substringAfter('@') to u.substringBefore('@')
+            else -> "" to u } }
+        val ctx = BaseContext(PropertyConfiguration(p)).withCredentials(NtlmPasswordAuthenticator(dom, us, c.redClave))
         return SmbFile("smb://$ruta/", ctx)
     }
 
@@ -158,7 +162,7 @@ object Red {
 
     /** Devuelve cuántas envió. */
     fun enviar(datos: Datos, c: Config): Int = synchronized(candado) {
-        if (c.carpeta.isEmpty()) return 0
+        if (!c.carpetaLista) return 0
         val pend = datos.porEnviar()
         if (pend.isEmpty()) return 0
         val d = carpeta(c)
@@ -180,12 +184,36 @@ object Red {
     private fun guardar(d: SmbFile, datos: Datos, c: Config, v: Verif) {
         if (v.estado != "anulada") {
             val mes = sub(sub(d, "Informes"), v.cerrada.take(7))
-            datos.informes(v, c.pdt).forEach { escribir(mes, it.archivo, Pdf.crear(it)) }
+            datos.informes(v, c.pdt).forEach {
+                if (v.estado == "eliminada") {
+                    // El informe válido deja de estar en su mes; queda una copia marcada SIN VALIDEZ.
+                    escribir(sub(sub(d, "Informes"), "Eliminadas"), it.archivo, Pdf.crear(it))
+                    SmbFile(mes, it.archivo).let { f -> if (f.exists()) f.delete() }
+                } else escribir(mes, it.archivo, Pdf.crear(it))
+            }
         }
         if (!v.practica) {
             val pdt = c.pdt.ifEmpty { "PDT" }.replace(Regex("[^A-Za-z0-9_-]"), "_")
             escribir(sub(d, "Datos CSV"), "CENTINELA_${pdt}_${v.cerrada.filter { it.isDigit() }}_${v.id}.csv", datos.csv(v, c.pdt).toByteArray())
         }
         datos.marcarEnviada(v.id)
+    }
+}
+
+/** Cuando el WMS vuelve, compara lo que se cerró sin él. */
+object Conciliador {
+    private var ultima = 0L
+    @Synchronized fun revisar(datos: Datos, c: Config) {
+        val ahora = android.os.SystemClock.elapsedRealtime()
+        if (!c.real || (ultima != 0L && ahora - ultima < 5 * 60_000L)) return
+        val l = datos.porConciliar()
+        if (l.isEmpty()) return
+        ultima = ahora
+        val f = c.fuente()
+        l.forEach { v -> datos.conteo(v.id).ordenes.filter { it.sinWms && !it.conciliacion.startsWith("Coincide") }.forEach { o ->
+            try { f.conciliar(o).let { if (it != o.conciliacion) datos.conciliada(v.id, o.numero, it) } }
+            catch (e: Caido) { return }
+            catch (e: ErrorWms) { }
+        } }
     }
 }

@@ -150,6 +150,9 @@ class CentinelaTest {
         l.forEach { x -> assertEquals(1, p.textos.count { it == x.lpn }) }
         assertTrue("F2" in p.textos); assertTrue(p.maxY <= Informe.ALTO - 28)
         assertEquals("Entrega_0012345678_20261229_110005.pdf", d.archivo)
+        val x = DatosInforme("5", "C", false, "", 1, d.inicio, d.fin, "Ana", "Ana", "AB1", "Luis", "", "", l.take(1), emptyList(), "P", 1, false, "Autorizó Jefe. Motivo: no salió")
+        val q = Papel(); Informe(x, q, 1).dibujar()
+        assertTrue("ELIMINADA" in q.textos); assertFalse("COMPLETA" in q.textos); assertTrue(q.textos.any { "SIN VALIDEZ" in it })
     }
 
     @Test fun impresionPcl() {
@@ -159,6 +162,67 @@ class CentinelaTest {
             while (i < c.size) { val n = c[i++].toInt(); if (n >= 0) { repeat(n + 1) { r += c[i++] } } else { repeat(1 - n) { r += c[i] }; i++ } }; return r }
         val azar = java.util.Random(7)
         repeat(200) { k -> val f = ByteArray(300) { if (k % 2 == 0) azar.nextInt(256).toByte() else (azar.nextInt(8) / 7).toByte() }; assertEquals(f.toList(), abrir(Pcl.comprimir(f, 300))) }
+    }
+
+    private fun sin(n: String, d: Int, vararg l: String) = Orden(n, "", "Tienda", null, l.toSet(), true, sinWms = true, declarados = d)
+    private val a = "100000000000001"; private val b = "100000000000002"; private val z = "100000000000003"
+
+    @Test fun contarSinWms() {
+        assertTrue(falla { Practica().abrir("0099") } is Caido)
+        listOf(500, 503, 302, 401).forEach { s -> assertTrue("$s", falla { Wms("https://x/a", "", "", "contenedor") { s to "" }.abrir("1") } is Caido) }
+        assertTrue(falla { Wms("https://x/a", "", "", "contenedor") { throw java.io.IOException() }.abrir("1") } is Caido)
+        assertFalse(falla { Practica().abrir("7777") } is Caido)
+        val c = Conteo(listOf(sin("0012345678", 2), sin("0012345679", 1)), emptyList())
+        assertEquals(3, c.total); assertEquals("0012345679", c.activa)
+        assertEquals(Tipo.ES_ORDEN, c.clasificar("12345678").first); assertTrue(c.activar("12345678")); assertEquals("0012345678", c.activa)
+        assertEquals(Tipo.NO_ES_LPN, c.clasificar("0012345670").first); assertEquals(Tipo.NO_ES_LPN, c.clasificar("7501234567890").first)
+        assertEquals(Tipo.OK to a, c.clasificar(a)); assertEquals("0012345678", c.agregar(lec(a)))
+        assertEquals(Tipo.REPETIDO, c.clasificar(a).first); assertEquals(2, c.pendientes)
+        c.agregar(lec(b)); assertEquals(Tipo.SOBRA, c.clasificar(z).first); assertFalse(c.completo)
+        c.activar("0012345679"); assertEquals(Tipo.OK, c.clasificar(z).first); c.agregar(lec(z)); assertTrue(c.completo)
+        c.quitar(z); assertFalse(c.completo); assertEquals(0, c.ordenes[1].lpns.size)
+        assertTrue(c.conocido(a)); assertTrue(c.conocido("12345678")); assertFalse(c.conocido("555555"))
+    }
+
+    private fun wms(vararg l: Pair<String, String>) = Wms("https://x/a", "", "", "contenedor") { u ->
+        if ("order_hdr" in u) (if ("order_nbr=0012345678" in u) 200 to """{"results":[{"id":3,"cust_name":"Tienda SA"}]}""" else 404 to "")
+        else 200 to """{"results":[${l.joinToString { """{"lpn":"${it.first}","estado":"${it.second}"}""" }}]}""" }
+
+    @Test fun elWmsVuelve() {
+        val o = sin("12345678", 2, a, b)
+        assertEquals("Coincide con el WMS: 2 bultos. Destino en el WMS: Tienda SA.", wms(a to "Loaded", b to "Shipped").conciliar(o))
+        val r = wms(a to "Packed", z to "Loaded").conciliar(o)
+        listOf("NO COINCIDE", "No son de esta entrega (1): $b", "Sin cargar ni enviar en el WMS (1): $a", "no contados (1): $z").forEach { assertTrue("$it / $r", it in r) }
+        assertTrue("no tiene la entrega" in wms().conciliar(sin("99999999", 1, a)))
+        val c = Conteo(listOf(o), listOf(lec(a), lec(b)))
+        val n = wms(a to "Loaded", b to "Loaded").refrescar(c.ordenes)
+        assertEquals("0012345678", n[0].numero); assertFalse(n[0].sinWms); assertEquals("Tienda SA", n[0].cliente); assertFalse(n[0].clienteManual)
+        assertFalse(c.reemplazar(n)); assertTrue(c.completo)
+        val e = Conteo(listOf(o), listOf(lec(a), lec(b)))
+        assertTrue(e.reemplazar(wms(a to "Loaded", z to "Loaded").refrescar(e.ordenes))); assertEquals(listOf(b), e.sobrantes); assertEquals(listOf(z), e.faltan)
+    }
+
+    @Test fun informeSinWms() {
+        fun d(n: Int, r: String) = DatosInforme("5", "C", true, "", 2, "2026-12-29 10:00:00", "2026-12-29 11:00:05", "Ana", "Ana", "AB1", "Luis", "", "falta uno", listOf(lec(a), lec(b)).take(n), emptyList(), "P", 1, false, "", "V123", "T456", true, r)
+        val p = Papel(); Informe(d(1, ""), p, 1).dibujar()
+        listOf("INCOMPLETA", "1 de 2", "V123", "T456", "Pendiente de confirmar con el WMS.").forEach { assertTrue(it, it in p.textos) }
+        val q = Papel(); Informe(d(2, "Coincide con el WMS: 2 bultos."), q, 1).dibujar(); assertTrue("COMPLETA" in q.textos)
+    }
+
+    @Test fun otrasEntregasDelCliente() {
+        val urls = ArrayList<String>()
+        fun w(cab: String) = Wms("https://x/a", "", "", "contenedor") { u -> urls += URLDecoder.decode(u, "UTF-8")
+            if ("mod_ts__gte" !in u) 200 to """{"results":[$cab]}""" else 200 to """{"results":[
+              {"wms":3,"orden":"10","estado":"Loaded","cuando":"2026-12-30T09:15:00-05:00"},{"wms":4,"orden":"11","estado":"Shipped","cuando":"2026-12-29T09:15:00"},
+              {"wms":5,"orden":"12","estado":"Created","cuando":""},{"wms":6,"orden":"13","estado":"Partly Loaded","cuando":""}]}""" }
+        val f = w("""{"id":3,"cust_name":"Grupo A","facility_id":{"id":7,"key":"PA2"}}""")
+        val l = f.otras(f.orden("10"), "2026-12-27")
+        assertEquals(listOf("11", "13"), l.map { it.numero }); assertEquals("29/12/2026 09:15", fechaVista(l[0].cuando))
+        listOf("cust_name=Grupo A", "facility_id=7", "mod_ts__gte=2026-12-27T00:00:00").forEach { assertTrue(it, it in urls.last()) }
+        w("""{"id":3,"dest_facility_id":{"id":88,"key":"T1"}}""").let { it.otras(it.orden("10"), "2026-12-27") }
+        assertTrue("dest_facility_id=88" in urls.last())
+        assertTrue(w("""{"id":3}""").let { it.otras(it.orden("10"), "2026-12-27") }.isEmpty())
+        assertEquals(listOf("0006"), Practica().let { it.otras(it.orden("5"), "2026-12-27") }.map { it.numero })
     }
 
     @Test fun csvYClaves() {

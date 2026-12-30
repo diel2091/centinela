@@ -28,9 +28,11 @@ class DatosInforme(
     val entrega: String, val destino: String, val destinoManual: Boolean, val transporte: String,
     val total: Int, val inicio: String, val fin: String, val contadoPor: String, val cerradoPor: String,
     val placa: String, val chofer: String, val sello: String, val motivo: String,
-    val leidos: List<Lectura>, val faltan: List<String>, val pdt: String, val verificacion: Long, val practica: Boolean
+    val leidos: List<Lectura>, val faltan: List<String>, val pdt: String, val verificacion: Long, val practica: Boolean,
+    /** Quién, cuándo y por qué la eliminó un administrador; vacío si sigue vigente. */ val eliminada: String = "",
+    val visor: String = "", val numTransporte: String = "", val sinWms: Boolean = false, val conciliacion: String = ""
 ) {
-    val completa get() = faltan.isEmpty()
+    val completa get() = leidos.size == total
     val archivo get() = (if (practica) "PRACTICA_" else "") + "Entrega_" + entrega.replace(Regex("[^A-Za-z0-9_-]"), "_") + "_" +
         fin.filter { it.isDigit() }.let { it.take(8) + "_" + it.drop(8) } + ".pdf"
 }
@@ -100,14 +102,25 @@ class Informe(private val d: DatosInforme, private val l: Lienzo, private val pa
         if (d.practica) { l.texto("PRÁCTICA: DATOS INVENTADOS, SIN VALIDEZ", M, y, 11f, true, ROJO); y += 20 }
         l.texto("Informe de salida", M, y, 13f, false, SUAVE); y += 28
         l.texto("Entrega ${d.entrega}", M, y, 24f, true, TINTA)
-        val e = if (d.completa) "COMPLETA" else "INCOMPLETA"
-        l.texto(e, ANCHO - M - l.ancho(e, 14f, true), y, 14f, true, if (d.completa) VERDE else ROJO); y += 28
+        val e = if (d.eliminada.isNotEmpty()) "ELIMINADA" else if (d.completa) "COMPLETA" else "INCOMPLETA"
+        l.texto(e, ANCHO - M - l.ancho(e, 14f, true), y, 14f, true, if (d.completa && d.eliminada.isEmpty()) VERDE else ROJO); y += 28
+        if (d.eliminada.isNotEmpty()) {
+            l.texto("SIN VALIDEZ: esta verificación fue eliminada", M, y, 12f, true, ROJO); y += 16
+            partir(d.eliminada, ANCHO - 2 * M, 11f, false).forEach { l.texto(it, M, y, 11f, false, ROJO); y += 14 }
+            y += 10
+        }
+        if (d.sinWms) {
+            l.texto("CONTADO SIN WMS: destino y cantidad escritos a mano", M, y, 12f, true, ROJO); y += 16
+            partir(d.conciliacion.ifEmpty { "Pendiente de confirmar con el WMS." }, ANCHO - 2 * M, 11f, false).forEach { espacio(14f); l.texto(it, M, y, 11f, false, TINTA); y += 14 }
+            y += 10
+        }
         par(("Destino" + if (d.destinoManual) " (escrito a mano)" else "") to d.destino, "Cantidad de bultos" to
             if (d.completa) "${d.total}" else "${d.leidos.size} de ${d.total}")
         par("Hora de inicio" to fechaVista(d.inicio), "Hora final" to fechaVista(d.fin))
         par("Contado por" to d.contadoPor, "Cerrado por" to d.cerradoPor)
         par("Placa o contenedor" to d.placa, "Chofer" to d.chofer)
-        par("Número de sello" to d.sello, if (d.transporte.isEmpty()) null else "Transporte" to d.transporte)
+        par("Número de visor" to d.visor, "Número de transporte" to d.numTransporte)
+        par("Número de sello" to d.sello, if (d.transporte.isEmpty()) null else "Carga en el WMS" to d.transporte)
         if (!d.completa) {
             l.texto("Motivo de la diferencia", M, y, 9f, false, SUAVE); y += 15
             partir(d.motivo, ANCHO - 2 * M, 12f, false).forEach { l.texto(it, M, y, 12f, false, ROJO); y += 15 }

@@ -13,8 +13,14 @@ import java.util.Base64
 /** El mensaje de estos errores se le puede mostrar al usuario. */
 open class ErrorWms(m: String) : Exception(m)
 class NoExiste(m: String) : ErrorWms(m)
+/** El WMS no está disponible: se puede ofrecer contar sin él. */
+class Caido(m: String) : ErrorWms(m)
 
-class Cabecera(val numero: String, val id: String, val cliente: String)
+/** filtros: cómo buscar en el WMS las demás órdenes del mismo destinatario; vacío si no se sabe. */
+class Cabecera(val numero: String, val id: String, val cliente: String, val filtros: Map<String, String> = emptyMap())
+
+/** Otra entrega del mismo cliente que también está cargada o enviada. */
+class Otra(val numero: String, val id: String, val estado: String, val cuando: String)
 
 interface Fuente {
     fun orden(numero: String): Cabecera
@@ -22,6 +28,8 @@ interface Fuente {
     fun lpns(id: String): Map<String, String>
     /** Orden -> (LPN -> estatus) de un transporte (load). */
     fun carga(numero: String): Map<String, Map<String, String>>
+    /** Entregas cargadas o enviadas del mismo cliente con movimiento desde esa fecha (AAAA-MM-DD). */
+    fun otras(c: Cabecera, desde: String): List<Otra>
 }
 
 private fun armar(numero: String, id: String, cliente: String, carga: String?, todos: Map<String, String>, manual: Boolean = false) =
@@ -56,9 +64,30 @@ fun Fuente.refrescar(ordenes: List<Orden>): List<Orden> {
         try { carga(it) } catch (e: NoExiste) { emptyMap() }
     }
     return ordenes.map {
-        armar(it.numero, it.wmsId, it.cliente, it.carga,
+        if (it.sinWms) conectar(it) else armar(it.numero, it.wmsId, it.cliente, it.carga,
             if (it.carga != null) cargas[it.carga]?.get(it.numero).orEmpty() else lpns(it.wmsId), it.clienteManual)
     }
+}
+
+/** El WMS volvió con el conteo abierto: la entrega pasa a tener su lista real, conservando los LPN tal como se leyeron. */
+private fun Fuente.conectar(o: Orden): Orden {
+    val h = ordenFlexible(o.numero) ?: throw NoExiste("El WMS ya responde, pero no tiene la entrega ${o.numero}. Revisa el número.")
+    val leidos = o.lpns.associateBy(::sinCeros)
+    return armar(h.numero, h.id, h.cliente.ifEmpty { o.cliente }, null, lpns(h.id).mapKeys { leidos[sinCeros(it.key)] ?: it.key }, h.cliente.isEmpty())
+}
+
+/** Compara con el WMS una entrega que se cerró sin él. "Coincide..." es definitivo; lo demás se vuelve a revisar. */
+fun Fuente.conciliar(o: Orden): String {
+    val h = ordenFlexible(o.numero) ?: return "NO COINCIDE: el WMS no tiene la entrega ${o.numero}."
+    val wms = lpns(h.id).mapKeys { sinCeros(it.key) }
+    val contados = o.lpns.map(::sinCeros).toSet()
+    fun parte(t: String, l: List<String>) = if (l.isEmpty()) null else "$t (${l.size}): " + l.take(10).joinToString() + (if (l.size > 10) " y ${l.size - 10} más" else "") + "."
+    val dif = listOfNotNull(
+        parte("No son de esta entrega", contados.filter { it !in wms }.sorted()),
+        parte("Sin cargar ni enviar en el WMS", contados.filter { it in wms && !Estatus.permite(wms.getValue(it)) }.sorted()),
+        parte("Cargados en el WMS y no contados", wms.filter { Estatus.permite(it.value) && it.key !in contados }.keys.sorted()))
+    val destino = if (h.cliente.isEmpty()) "" else " Destino en el WMS: ${h.cliente}."
+    return (if (dif.isEmpty()) "Coincide con el WMS: ${contados.size} bultos." else "NO COINCIDE con el WMS. " + dif.joinToString(" ")) + destino
 }
 
 fun codigoValido(v: String): String {
@@ -117,19 +146,20 @@ class Wms(
             val p = if (pagina > 1) params + ("page" to "$pagina") else params
             val q = p.entries.joinToString("&") { it.key + "=" + URLEncoder.encode(it.value, "UTF-8") }
             val (estado, cuerpo) = try { pedir("$base$entidad?$q") } catch (e: SocketTimeoutException) {
-                throw ErrorWms("El WMS tardó demasiado en responder. Intenta de nuevo.")
+                throw Caido("El WMS tardó demasiado en responder. Intenta de nuevo.")
             } catch (e: IOException) {
-                throw ErrorWms("No hay conexión con el WMS. Revisa el Wi-Fi.")
+                throw Caido("No hay conexión con el WMS. Revisa el Wi-Fi.")
             }
             when (estado) {
                 200 -> Unit
                 404 -> return filas
-                401, 403 -> throw ErrorWms("El WMS rechazó el usuario del API o le falta permiso. Avisa a IT.")
-                429 -> throw ErrorWms("El WMS está limitando las consultas. Espera un momento.")
-                else -> throw ErrorWms("El WMS respondió con error $estado. Avisa a IT.")
+                401, 403 -> throw Caido("El WMS rechazó el usuario del API o le falta permiso. Avisa a IT.")
+                400 -> throw ErrorWms("El WMS no entendió la consulta (error 400). Avisa a IT.")
+                429 -> throw Caido("El WMS está limitando las consultas. Espera un momento.")
+                else -> throw Caido("El WMS respondió con error $estado. Avisa a IT.")
             }
             val d = try { JSONObject(cuerpo) } catch (e: JSONException) {
-                throw ErrorWms("El WMS respondió algo que no se pudo leer. Avisa a IT.")
+                throw Caido("El WMS respondió algo que no se pudo leer. Avisa a IT.")
             }
             d.optJSONArray("results")?.let { a -> for (i in 0 until a.length()) filas += a.getJSONObject(i) }
             if (pagina >= d.optInt("page_count", 1)) return filas
@@ -140,14 +170,15 @@ class Wms(
 
     private fun JSONObject.txt(k: String) = if (isNull(k)) "" else opt(k)?.toString().orEmpty().trim()
 
-    private fun cliente(o: JSONObject): String {
+    /** Nombre del cliente y el filtro que lo identifica. */
+    private fun cliente(o: JSONObject): Pair<String, Pair<String, String>?> {
         listOf("cust_name", "shipto_name", "dest_company_name", "cust_nbr").forEach { k ->
-            o.txt(k).let { if (it.isNotEmpty()) return it }
+            o.txt(k).let { if (it.isNotEmpty()) return it to (k to it) }
         }
         listOf("dest_facility_id", "shipto_facility_id", "dest_company_id").forEach { k ->
-            o.optJSONObject(k)?.txt("key")?.let { if (it.isNotEmpty()) return it }
+            o.optJSONObject(k)?.let { x -> if (x.txt("key").isNotEmpty()) return x.txt("key") to (k to x.txt("id")) }
         }
-        return "" // se le pide al agente
+        return "" to null // se le pide al agente
     }
 
     private fun limpiar(filas: List<JSONObject>) = filas
@@ -161,7 +192,21 @@ class Wms(
         val r = todo("order_hdr", p)
         if (r.isEmpty()) throw NoExiste("El WMS no tiene la orden $numero.")
         if (r.size > 1) throw ErrorWms("Hay ${r.size} órdenes con el número $numero. IT debe fijar almacén y empresa en Ajustes.")
-        return Cabecera(numero, r[0].txt("id"), cliente(r[0]))
+        val (nombre, filtro) = cliente(r[0])
+        val f = LinkedHashMap<String, String>()
+        if (filtro != null) {
+            f += filtro
+            listOf("facility_id", "company_id").forEach { k -> r[0].optJSONObject(k)?.txt("id")?.let { if (it.isNotEmpty()) f[k] = it } }
+        }
+        return Cabecera(numero, r[0].txt("id"), nombre, f)
+    }
+
+    override fun otras(c: Cabecera, desde: String): List<Otra> {
+        if (c.filtros.isEmpty()) return emptyList()
+        return todo("order_hdr", c.filtros + linkedMapOf("mod_ts__gte" to "${desde}T00:00:00", "ordering" to "-mod_ts",
+            "values_list" to "id:wms,order_nbr:orden,status_id__description:estado,mod_ts:cuando"))
+            .map { Otra(it.txt("orden").uppercase(), it.txt("wms"), it.txt("estado"), it.txt("cuando").replace('T', ' ')) }
+            .filter { it.numero.isNotEmpty() && it.id != c.id && Estatus.ordenEnSalida(it.estado) }.take(60)
     }
 
     override fun lpns(id: String) = lpns(id, consulta)
@@ -192,8 +237,10 @@ class Practica : Fuente {
         "0007" to Triple("Cliente de práctica", 48, 101), "0008" to Triple("", 5, 201),
         "0009" to Triple("Cliente a medio cargar", 6, 301), "0010" to Triple("Cliente sin cargar", 4, 401))
 
-    override fun orden(numero: String) = datos.entries.firstOrNull { sinCeros(it.key) == sinCeros(numero) }?.let { Cabecera(it.key, it.key, it.value.first) }
+    override fun orden(numero: String) = if (sinCeros(numero) == "99") throw Caido("El WMS no responde (práctica).") else datos.entries.firstOrNull { sinCeros(it.key) == sinCeros(numero) }?.let { Cabecera(it.key, it.key, it.value.first) }
         ?: throw NoExiste("No existe la orden $numero.")
+    override fun otras(c: Cabecera, desde: String) = datos.filter { it.key != c.id && it.value.first == c.cliente && c.cliente.isNotEmpty() }
+        .map { Otra(it.key, it.key, "Loaded", "$desde 08:00") }
     override fun lpns(id: String) = datos.getValue(id).let { (_, n, ini) ->
         (ini until ini + n).map { "LPN" + it.toString().padStart(6, '0') to (if (it in 305..399 || it > 400) "Packed" else "Loaded") }.toMap() }
     override fun carga(numero: String) = if (numero == "T100") listOf("0005", "0006").associateWith { lpns(it) }
